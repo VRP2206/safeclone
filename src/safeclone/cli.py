@@ -301,6 +301,10 @@ def cmd_setup_claude(base: Path) -> int:
         _log(f"Installed {b}")
     import subprocess as _sp
     exe = _sh.which("safeclone")
+    if not exe:
+        _log("Note: the safeclone command is not on your PATH. The /safeclone skill runs it, so install "
+             "safeclone with pipx, or add this folder to PATH: "
+             + str(Path(_sys.executable).parent))
     argv = [exe, "mcp"] if exe else [_sys.executable, "-m", "safeclone", "mcp"]
     _log("Now register the sandbox tools with Claude Code (once), then restart Claude Code:")
     if _sys.platform == "win32":

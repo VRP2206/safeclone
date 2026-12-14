@@ -244,3 +244,23 @@ def test_extract_reports_refused_symlinks(tmp_path, monkeypatch):
     assert safe_extract(p, tmp_path / "out") == ["link"]
     from safeclone.quarantine import symlink_warning
     assert "Developer Mode" in symlink_warning(["link"])
+
+
+def test_failed_commands_are_not_a_pass_and_tmp_is_info():
+    from safeclone import report as rpt
+    from safeclone.sandbox import ExecResult
+    rep = rpt.Report(repo_url="u", session_id="t", clone_ok=True)
+    rep.executed = [ExecResult("pip install -e .", 1, "externally-managed-environment", 0.5)]
+    rep.file_changes = [("A", f"/tmp/pytest-of-runner/f{i}") for i in range(40)] + [("A", "/dev/shm/x")]
+    rpt.analyse(rep, "github.com")
+    assert rep.verdict == rpt.WARN  # /dev/shm write
+    temp = [f for f in rep.findings if "temp directories" in f.title]
+    assert len(temp) == 1 and temp[0].severity == rpt.INFO and "35 more" in temp[0].detail
+    rep.file_changes = []
+    rep.findings = []
+    rpt.analyse(rep, "github.com")
+    assert rep.verdict == rpt.NOT_TESTED
+    rep.executed.append(ExecResult("python -c 1", 0, "", 0.1))
+    rep.findings = []
+    rpt.analyse(rep, "github.com")
+    assert rep.verdict == rpt.PASS

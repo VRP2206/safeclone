@@ -73,8 +73,8 @@ class Report:
         for f in self.findings:
             if _ORDER[f.severity] > _ORDER[worst]:
                 worst = f.severity
-        if worst == PASS and not self.executed:
-            return NOT_TESTED
+        if worst == PASS and not any(e.exit_code == 0 and not e.timed_out for e in self.executed):
+            return NOT_TESTED  # nothing ran, or every command failed: behaviour wasn't really tested
         return worst
 
 
@@ -132,14 +132,21 @@ def analyse(report: Report, repo_host: str, allow: list[str] | None = None,
             FAIL, "Tried to connect directly, bypassing the proxy",
             f"{d['proto']} to {d['dst']}:{d['port']} ({d['count']} packet(s))", f"{d['dst']}:{d['port']}"))
 
+    temp_writes: list[str] = []
     for kind, path in report.file_changes:
         if path.startswith(SENSITIVE_PREFIXES):
             verb = {"A": "Created", "C": "Changed", "D": "Deleted"}.get(kind, kind)
             report.findings.append(Finding(FAIL, f"{verb} a sensitive file outside the repository", path, path))
         elif path.startswith("/home/runner/") and not path.startswith(EXPECTED_HOME_PREFIXES) and kind == "A":
             report.findings.append(Finding(WARN, "Wrote to the home directory", path, path))
-        elif path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")) and kind == "A":
-            report.findings.append(Finding(WARN, "Wrote to a temp directory", path, path))
+        elif path.startswith("/dev/shm/") and kind == "A":
+            report.findings.append(Finding(WARN, "Wrote to shared memory (/dev/shm)", path, path))
+        elif path.startswith(("/tmp/", "/var/tmp/")) and kind == "A":
+            temp_writes.append(path)
+    if temp_writes:
+        # Test runners and builds write here all the time; list it, don't alarm.
+        shown = ", ".join(temp_writes[:5]) + (f" and {len(temp_writes) - 5} more" if len(temp_writes) > 5 else "")
+        report.findings.append(Finding(INFO, f"Wrote {len(temp_writes)} file(s) to temp directories", shown))
 
     for e in report.executed:
         if e.timed_out:
@@ -153,6 +160,10 @@ def analyse(report: Report, repo_host: str, allow: list[str] | None = None,
         report.findings.append(Finding(
             INFO, "Repository was only cloned",
             "No repository code was executed in this run, so runtime behaviour was not tested."))
+    elif not any(e.exit_code == 0 and not e.timed_out for e in report.executed):
+        report.findings.append(Finding(
+            INFO, "No command finished successfully",
+            "Every command failed or timed out, so runtime behaviour was only partly tested."))
 
 
 def write(report: Report, out_dir: Path, raw_logs: dict[str, str]) -> Path:

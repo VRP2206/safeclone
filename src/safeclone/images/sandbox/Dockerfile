@@ -15,6 +15,11 @@ RUN useradd -m -u 10001 -s /bin/bash runner \
  && git config --system core.protectHFS true \
  && git config --system core.protectNTFS true \
  && git config --system advice.detachedHead false
+# The sandbox is thrown away after each run, so let pip install straight into
+# it (PEP 668 would otherwise refuse `pip install` outside a venv). As a
+# non-root user pip falls back to ~/.local, so put its bin on PATH.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PATH=/home/runner/.local/bin:$PATH
 USER runner
 WORKDIR /work
 CMD ["sleep", "infinity"]
