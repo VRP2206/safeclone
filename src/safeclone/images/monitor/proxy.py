@@ -25,6 +25,29 @@ IDLE_TIMEOUT = 300
 MAX_HEADER = 64 * 1024
 
 
+MAX_KEYS = 20000
+_seen = set()
+
+
+def log_request(**event):
+    """Log each distinct (phase, method, host, port, allowed) once.
+
+    Repeated requests cannot push earlier evidence out of the size-capped
+    log. If an absurd number of distinct requests arrives, one overflow event
+    is written and the report treats the run as FAIL.
+    """
+    key = (event.get("phase"), event.get("method"), event.get("host"), event.get("port"), event.get("allowed"))
+    if key in _seen:
+        return
+    if len(_seen) >= MAX_KEYS:
+        if "overflow" not in _seen:
+            _seen.add("overflow")
+            log(kind="proxy_overflow", limit=MAX_KEYS)
+        return
+    _seen.add(key)
+    log(**event)
+
+
 def log(**event):
     event["ts"] = round(time.time(), 3)
     sys.stdout.write(json.dumps(event) + "\n")
@@ -142,8 +165,8 @@ async def handle(reader, writer):
     lines = head.decode("latin-1").split("\r\n")
     parts = lines[0].split(" ")
     if len(parts) != 3 or not all(_TOKEN.match(p) for p in parts):
-        log(kind="proxy", phase=current_policy()[0], method="?", host="(malformed request)", port=0,
-            allowed=False, client=client)
+        log_request(kind="proxy", phase=current_policy()[0], method="?", host="(malformed request)", port=0,
+                    allowed=False, client=client)
         await refuse(writer, 400, "Bad Request")
         return
     method, target, version = parts
@@ -168,8 +191,8 @@ async def handle(reader, writer):
     allowed = bool(_HOSTNAME.match(host)) and host_allowed(host, rules)
     if not UNSAFE_TEST_UPSTREAM and port != (443 if connect else 80):
         allowed = False
-    log(kind="proxy", phase=phase, method=method, host=host, port=port, path=path[:200],
-        allowed=allowed, client=client)
+    log_request(kind="proxy", phase=phase, method=method, host=host, port=port, path=path[:200],
+                allowed=allowed, client=client)
     if not allowed:
         await refuse(writer)
         return
@@ -178,7 +201,8 @@ async def handle(reader, writer):
         ip = await asyncio.wait_for(resolve_checked(host, port), 10)
         up_r, up_w = await asyncio.wait_for(asyncio.open_connection(ip, port), 20)
     except Exception as exc:
-        log(kind="proxy", phase=phase, method=method, host=host, port=port, error=str(exc)[:300])
+        log_request(kind="proxy_error", phase=phase, method=method, host=host, port=port, allowed=None,
+                    error=str(exc)[:300])
         await refuse(writer, 502, "Bad Gateway")
         return
 

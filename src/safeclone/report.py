@@ -88,8 +88,19 @@ def _host_matches(host: str, rules: list[str]) -> bool:
 
 
 def analyse(report: Report, repo_host: str, allow: list[str] | None = None,
-            gateway_isolated: bool = True, dns_leaks: bool = False) -> None:
+            gateway_isolated: bool = True, dns_leaks: bool = False,
+            truncated_evidence: list[str] | None = None, unsafe_test_upstream: bool = False) -> None:
     net = report.network
+    for which in net.overflow:
+        report.findings.append(Finding(
+            FAIL, f"Flooded the {which} log", "The code produced so much network activity that safeclone stopped "
+            "recording new events. Treat this as an attempt to hide behaviour."))
+    for what in truncated_evidence or []:
+        report.findings.append(Finding(FAIL, "Evidence was cut off", f"The {what} hit its size limit, so later "
+                                       "behaviour may be missing from this report."))
+    if unsafe_test_upstream:
+        report.findings.append(Finding(WARN, "SAFECLONE_UNSAFE_TEST_UPSTREAM is set",
+                                       "Private-address and port checks in the proxy were off. This is for tests only."))
     allow = list(allow or []) + [repo_host]
     if dns_leaks:
         report.findings.append(Finding(

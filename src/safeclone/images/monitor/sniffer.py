@@ -29,7 +29,12 @@ _seen = set()
 
 def emit_once(key, **ev):
     """Emit each distinct event once, so a flood cannot grow the log without limit."""
-    if key in _seen or len(_seen) >= MAX_KEYS:
+    if key in _seen:
+        return
+    if len(_seen) >= MAX_KEYS:
+        if "overflow" not in _seen:
+            _seen.add("overflow")
+            emit(kind="sniffer_overflow", limit=MAX_KEYS)  # the report turns this into a FAIL
         return
     _seen.add(key)
     emit(**ev)
@@ -103,11 +108,66 @@ def handle_frame(frame: bytes):
         handle_l4(proto, src, dst, ip[40:])
 
 
+SOL_PACKET = 263
+PACKET_STATISTICS = 6
+SO_ATTACH_FILTER = 26
+
+# Classic BPF program run in the kernel: keep only IPv6, and IPv4 UDP, ICMP and
+# TCP SYN-without-ACK. Bulk traffic (data and ACKs to the proxy) never reaches
+# Python, so the logger keeps up and does not drop the packets that matter.
+_BPF = [
+    (0x28, 0, 0, 12),          # ldh [12]            ethertype
+    (0x15, 0, 1, 0x86DD),      # jeq IPv6 ? next : +1
+    (0x06, 0, 0, 0xFFFF),      # ret accept
+    (0x15, 0, 9, 0x0800),      # jeq IPv4 ? next : drop
+    (0x30, 0, 0, 23),          # ldb [23]            IP protocol
+    (0x15, 6, 0, 17),          # UDP  -> accept
+    (0x15, 5, 0, 1),           # ICMP -> accept
+    (0x15, 0, 5, 6),           # TCP ? next : drop
+    (0xB1, 0, 0, 14),          # ldxb 4*([14]&0xf)   IP header length
+    (0x50, 0, 0, 27),          # ldb [x+27]          TCP flags
+    (0x54, 0, 0, 0x12),        # and #(SYN|ACK)
+    (0x15, 0, 1, 0x02),        # == SYN ? accept : drop
+    (0x06, 0, 0, 0xFFFF),      # ret accept
+    (0x06, 0, 0, 0),           # ret drop
+]
+
+
+def attach_filter(sock):
+    import ctypes
+    prog = b"".join(struct.pack("HBBI", *ins) for ins in _BPF)
+    buf = ctypes.create_string_buffer(prog)
+    fprog = struct.pack("HL", len(_BPF), ctypes.addressof(buf))
+    sock.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, fprog)
+    return buf  # keep alive
+
+
 def main():
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ALL))
+    try:
+        keep = attach_filter(s)  # noqa: F841
+    except OSError as exc:
+        emit(kind="sniffer_error", error=f"bpf filter not attached: {exc}")
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
+    except OSError:
+        pass
+    s.settimeout(1.0)
+    dropped_total = 0
+    last_check = time.time()
     emit(kind="sniffer_start")
     while True:
-        frame, addr = s.recvfrom(65535)
+        now = time.time()
+        if now - last_check >= 1.0:
+            last_check = now
+            _, drops = struct.unpack("II", s.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8))
+            if drops:
+                dropped_total += drops
+                emit(kind="sniffer_drops", dropped=dropped_total)  # the report turns this into a FAIL
+        try:
+            frame, addr = s.recvfrom(65535)
+        except socket.timeout:
+            continue
         if addr[2] != PACKET_OUTGOING:
             continue
         if addr[0] == "lo" and b"\x7f\x00\x00\x0b" not in frame[26:34]:

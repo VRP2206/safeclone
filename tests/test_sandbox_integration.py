@@ -4,6 +4,7 @@ Run with:  pytest -m docker
 """
 
 import tarfile
+import time
 
 import pytest
 
@@ -182,6 +183,25 @@ def test_endless_output_is_capped(fake_internet, tmp_path):
         s.teardown()
 
 
+def test_log_flood_is_detected(fake_internet, tmp_path):
+    """Re-review: flooding the packet logger cannot hide later behaviour."""
+    net, host, make_repo = fake_internet
+    url = make_repo("flood", {"a": "a"})
+    s = sandbox.Session(proxy_network=net, log=lambda *_: None)
+    try:
+        s.start()
+        code = ("import socket\n"
+                "u=socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                "ip=socket.gethostbyname('safeclone-proxy')\n"
+                "for p in range(1,25001): u.sendto(b'x',(ip,p))\n")
+        s.exec(f"python3 -c \"{code}\"", workdir="/work", timeout=60)
+        time.sleep(3)
+        net_summary = netlog.summarize(s.proxy_log(), s.tap_log(), s.proxy_ips())
+        assert "packet logger" in net_summary.overflow
+    finally:
+        s.teardown()
+
+
 def test_cli_end_to_end(fake_internet, tmp_path, monkeypatch):
     """Full CLI flow: clone, run, report, copy out the pristine clone."""
     from safeclone import cli
@@ -197,4 +217,7 @@ def test_cli_end_to_end(fake_internet, tmp_path, monkeypatch):
     assert rc == 0
     assert (dest / "README.md").read_text().strip() == "hello"
     reports = list((tmp_path / "reports").glob("clidemo-*/report.txt"))
-    assert reports and "VERDICT    : PASS" in reports[0].read_text()
+    text = reports[0].read_text()
+    # the test-only upstream switch is the one and only finding
+    assert "VERDICT    : WARN" in text and "SAFECLONE_UNSAFE_TEST_UPSTREAM is set" in text
+    assert text.count("[WARN]") == 1 and "[FAIL]" not in text

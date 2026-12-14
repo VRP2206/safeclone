@@ -16,6 +16,7 @@ class NetworkSummary:
     proxy_requests: list[dict] = field(default_factory=list)
     dns_queries: list[str] = field(default_factory=list)
     direct_attempts: list[dict] = field(default_factory=list)
+    overflow: list[str] = field(default_factory=list)  # which logger hit its limit
 
     @property
     def blocked(self) -> list[dict]:
@@ -71,5 +72,11 @@ _INFRA_NAMES = {"safeclone-proxy"}
 
 def summarize(proxy_log: str, packet_log: str, proxy_ips: set[str]) -> NetworkSummary:
     dns, direct = parse_packets(packet_log, proxy_ips)
+    overflow = []
+    if any(ev.get("kind") in ("sniffer_overflow", "sniffer_drops") for ev in _json_lines(packet_log)):
+        overflow.append("packet logger")
+    if any(ev.get("kind") == "proxy_overflow" for ev in _json_lines(proxy_log)):
+        overflow.append("proxy")
     dns = [d for d in dns if d not in _INFRA_NAMES and not d.startswith("safeclone-proxy.")]
-    return NetworkSummary(proxy_requests=parse_proxy_log(proxy_log), dns_queries=dns, direct_attempts=direct)
+    return NetworkSummary(proxy_requests=parse_proxy_log(proxy_log), dns_queries=dns, direct_attempts=direct,
+                          overflow=overflow)

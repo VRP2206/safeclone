@@ -123,7 +123,9 @@ def cmd_clone(args) -> int:
             session.teardown()
 
         rpt.analyse(rep, repo.host, allow=allow if rep.clone_ok else [],
-                    gateway_isolated=session.gateway_isolated, dns_leaks=session.dns_leaks)
+                    gateway_isolated=session.gateway_isolated, dns_leaks=session.dns_leaks,
+                    truncated_evidence=session.truncated_evidence,
+                    unsafe_test_upstream=session.unsafe_test_upstream)
         txt = rpt.write(rep, report_dir, raw)
         print(rpt.render_text(rep))
         _log(f"Report saved to {txt}")

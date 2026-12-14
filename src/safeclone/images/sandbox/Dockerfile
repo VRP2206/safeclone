@@ -12,6 +12,8 @@ RUN useradd -m -u 10001 -s /bin/bash runner \
  && git config --system protocol.file.allow never \
  && git config --system protocol.ext.allow never \
  && git config --system submodule.recurse false \
+ && git config --system core.protectHFS true \
+ && git config --system core.protectNTFS true \
  && git config --system advice.detachedHead false
 USER runner
 WORKDIR /work

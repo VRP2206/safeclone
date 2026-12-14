@@ -75,7 +75,7 @@ def ensure_image(kind: str, log=print) -> str:
     return tag
 
 
-def run_capped(args: list[str], *, timeout: float, cap: int, stdout_path=None):
+def run_capped(args: list[str], *, timeout: float, cap: int, stdout_path=None, merge_stderr: bool = True):
     """Run docker with stdout+stderr read in chunks and at most `cap` bytes kept.
 
     Used for anything whose output the sandbox controls, so a command that
@@ -85,7 +85,8 @@ def run_capped(args: list[str], *, timeout: float, cap: int, stdout_path=None):
     """
     import threading
 
-    proc = subprocess.Popen([docker_bin(), *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([docker_bin(), *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL)
     kept = bytearray()
     sink = open(stdout_path, "wb") if stdout_path else None
     state = {"n": 0, "truncated": False}

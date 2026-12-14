@@ -177,3 +177,25 @@ def test_not_tested_verdict_and_dns_finding():
     rep2.network = NetworkSummary(dns_queries=["pypi.org", "c2.evil.test", "sandbox"])
     rpt.analyse(rep2, "github.com", allow=["pypi.org"])
     assert [f.location for f in rep2.findings if f.severity == rpt.WARN] == ["c2.evil.test"]
+
+
+def test_case_colliding_directories_rejected(tmp_path):
+    p = _tar(tmp_path, [("repo", "dir", ""), ("repo/Src", "dir", ""), ("repo/src", "dir", "")])
+    with pytest.raises(ExtractError):
+        safe_extract(p, tmp_path / "out")
+
+
+def test_symlink_declared_after_entry_below_it(tmp_path):
+    p = _tar(tmp_path, [("repo", "dir", ""), ("repo/a/x", "file", "x"), ("repo/A", "sym", "b")])
+    with pytest.raises(ExtractError):
+        safe_extract(p, tmp_path / "out")
+
+
+def test_overflow_and_truncation_fail():
+    from safeclone import netlog, report as rpt
+    net = netlog.summarize('{"kind":"proxy_overflow"}', '{"kind":"sniffer_overflow"}', set())
+    assert net.overflow == ["packet logger", "proxy"]
+    rep = rpt.Report(repo_url="u", session_id="t", clone_ok=True, network=net)
+    rpt.analyse(rep, "github.com", truncated_evidence=["file change list"], unsafe_test_upstream=True)
+    assert rep.verdict == rpt.FAIL
+    assert sum(f.severity == rpt.FAIL for f in rep.findings) == 3

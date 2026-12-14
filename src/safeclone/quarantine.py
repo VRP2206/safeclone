@@ -81,16 +81,10 @@ def _plan(tf: tarfile.TarFile, top: str) -> list[tarfile.TarInfo]:
         if not (m.isfile() or m.isdir() or m.issym()):
             raise ExtractError(f"unsupported entry type in archive: {name!r}")
 
-        # Nothing may live under a symlink: on a case-insensitive disk `a/x`
-        # can otherwise be written *through* a link called `A`.
         folded = _fold(rel)
-        for i in range(1, len(rel_parts)):
-            if _fold("/".join(rel_parts[:i])) in symlinks:
-                raise ExtractError(f"entry below a symlink: {name!r}")
-
-        if folded in seen and not (m.isdir() and seen[folded] == "dir"):
+        if folded in seen and not (m.isdir() and seen[folded] == rel):
             raise ExtractError(f"paths collide on case-insensitive disks: {seen[folded]!r} and {rel!r}")
-        seen[folded] = "dir" if m.isdir() else rel
+        seen[folded] = rel
 
         if m.issym():
             target = m.linkname
@@ -106,10 +100,14 @@ def _plan(tf: tarfile.TarFile, top: str) -> list[tarfile.TarInfo]:
         mode = (m.mode & 0o755) | (0o700 if m.isdir() else 0o600)
         planned.append(m.replace(name=rel, mode=mode, uid=0, gid=0, uname="", gname="", deep=False))
 
-    # A directory created *after* a same-folded symlink was declared is also a collision.
+    # Second pass, once every symlink is known: nothing may live under a
+    # symlink, because on a case-insensitive disk `a/x` can otherwise be
+    # written *through* a link called `A`.
     for m in planned:
-        if m.isdir() and _fold(m.name) in symlinks:
-            raise ExtractError(f"directory collides with a symlink: {m.name!r}")
+        p = m.name.split("/")
+        for i in range(1, len(p)):
+            if _fold("/".join(p[:i])) in symlinks:
+                raise ExtractError(f"entry below a symlink: {m.name!r}")
     return planned
 
 

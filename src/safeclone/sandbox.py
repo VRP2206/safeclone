@@ -78,6 +78,8 @@ class Session:
     id: str = field(default_factory=lambda: secrets.token_hex(4))
     started: bool = False
     gateway_isolated: bool = False
+    truncated_evidence: list = field(default_factory=list)
+    unsafe_test_upstream: bool = field(default_factory=lambda: os.environ.get("SAFECLONE_UNSAFE_TEST_UPSTREAM") == "1")
     dns_leaks: bool = False
     sinkhole_ok: bool = False
 
@@ -128,7 +130,7 @@ class Session:
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--memory", "256m", "--pids-limit", "128", *LOG_OPTS,
             "-e", "SAFECLONE_ALLOW=",
-            "-e", f"SAFECLONE_UNSAFE_TEST_UPSTREAM={'1' if os.environ.get('SAFECLONE_UNSAFE_TEST_UPSTREAM') == '1' else '0'}",
+            "-e", f"SAFECLONE_UNSAFE_TEST_UPSTREAM={'1' if self.unsafe_test_upstream else '0'}",
             monitor_img,
         ])
         docker.run(["network", "connect", "--alias", PROXY_ALIAS, self.net, self.proxy])
@@ -230,7 +232,7 @@ class Session:
         """Copy the repository out as a tar stream, before anything runs."""
         dest_tar.parent.mkdir(parents=True, exist_ok=True)
         rc, _, truncated = docker.run_capped(["cp", f"{self.box}:/work/repo", "-"], timeout=900,
-                                             cap=MAX_SNAPSHOT, stdout_path=dest_tar)
+                                             cap=MAX_SNAPSHOT, stdout_path=dest_tar, merge_stderr=False)
         if truncated:
             raise DockerError(f"the clone is larger than {MAX_SNAPSHOT // 2**20} MB; refusing to copy it out")
         if rc != 0:
@@ -256,7 +258,9 @@ class Session:
         return set(docker.out(["inspect", "-f", fmt, self.proxy]).split())
 
     def _logs(self, name: str) -> str:
-        _, data, _ = docker.run_capped(["logs", name], timeout=60, cap=25 * 1024 * 1024)
+        _, data, truncated = docker.run_capped(["logs", name], timeout=60, cap=25 * 1024 * 1024, merge_stderr=False)
+        if truncated:
+            self.truncated_evidence.append(f"logs of {name}")
         return data.decode(errors="replace")
 
     def proxy_log(self) -> str:
@@ -275,7 +279,10 @@ class Session:
 
     def file_changes(self) -> list[tuple[str, str]]:
         """(kind, path) for every file the sandbox added (A), changed (C) or deleted (D)."""
-        _, data, _ = docker.run_capped(["diff", self.box], timeout=120, cap=10 * 1024 * 1024)
+        _, data, truncated = docker.run_capped(["diff", self.box], timeout=120, cap=10 * 1024 * 1024,
+                                               merge_stderr=False)
+        if truncated:
+            self.truncated_evidence.append("file change list")
         rows: list[list[str]] = []
         for line in data.decode(errors="replace").split("\n"):
             if line[:3] in ("A /", "C /", "D /"):
