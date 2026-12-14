@@ -320,13 +320,13 @@ def _finish(sid: str, *, notes: str, report_root: Path | None, reason: str) -> t
     return rep, txt, state["status"]
 
 
-def copy_out(sid: str, dest: Path) -> None:
+def copy_out(sid: str, dest: Path) -> list[str]:
     from .quarantine import safe_extract
     with _lock(sid, wait=60):
-        _copy_out(sid, dest, safe_extract)
+        return _copy_out(sid, dest, safe_extract)
 
 
-def _copy_out(sid: str, dest: Path, safe_extract) -> None:
+def _copy_out(sid: str, dest: Path, safe_extract) -> list[str]:
     state = load(sid)
     if state.get("status") != "finished":
         raise SessionError("finish the session (and read the report) before copying")
@@ -342,9 +342,11 @@ def _copy_out(sid: str, dest: Path, safe_extract) -> None:
     target = (cwd / dest).resolve() if not dest.is_absolute() else dest.resolve()
     if target.parent != cwd or target.name.startswith(".") or not target.name:
         raise SessionError("copy only into a new, non-hidden folder directly inside the current folder")
-    safe_extract(session_dir(sid) / "repo.tar", target, repo_url=state["repo"]["url"])
+    missing = safe_extract(session_dir(sid) / "repo.tar", target, repo_url=state["repo"]["url"]) or []
     state["copied_to"] = str(dest)
+    state["missing_symlinks"] = missing[:50]
     _save(state)
+    return missing
 
 
 def abort(sid: str) -> None:

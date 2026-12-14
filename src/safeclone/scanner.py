@@ -47,11 +47,14 @@ MAX_HOSTS = 500
 LONG_LINE = 5000
 
 DOC_EXT = {".md", ".markdown", ".rst", ".txt", ".adoc", ".csv", ".tsv", ".log"}
-DATA_EXT = {".json", ".lock", ".svg", ".xml", ".map"}
+DATA_EXT = {".json", ".lock", ".svg", ".xml", ".map", ".csv", ".tsv"}
 BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tif", ".tiff", ".woff", ".woff2",
               ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav", ".ogg", ".webm", ".mov", ".avi", ".pdf", ".zip",
               ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".jar", ".class", ".pyc", ".o", ".a", ".so", ".dylib",
-              ".dll", ".exe", ".bin", ".wasm", ".npy", ".pt", ".onnx", ".pkl", ".parquet", ".sqlite", ".db"}
+              ".dll", ".exe", ".bin", ".wasm", ".npy", ".pt", ".onnx", ".pkl", ".parquet", ".sqlite", ".db",
+              ".ai", ".psd", ".fig", ".sketch", ".xcf", ".whl", ".egg", ".nupkg", ".apk", ".ipa", ".dmg", ".iso",
+              ".msi", ".deb", ".rpm", ".icns", ".heic", ".avif", ".flac", ".m4a", ".aac", ".mkv", ".docx", ".xlsx",
+              ".pptx", ".odt", ".blend", ".glb", ".fbx", ".h5", ".ckpt", ".safetensors"}
 BINARY_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"PK\x03\x04", b"%PDF", b"\x1f\x8b", b"wOFF", b"wOF2",
                 b"\x00asm", b"BZh", b"\xfd7zXZ", b"7z\xbc\xaf", b"Rar!", b"RIFF", b"ID3", b"OggS", b"\x00\x00\x01\x00")
 SCRIPT_EXT = {".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat",
@@ -134,7 +137,8 @@ CODE_RULES = [
     _r("persist-launchd", WARN, "Installs a macOS launch agent", r"LaunchAgents|LaunchDaemons|launchctl\s+(load|bootstrap)"),
     _r("persist-win", WARN, "Installs a Windows autorun or scheduled task",
        r"CurrentVersion\\\\?Run\b|schtasks(\.exe)?\s+/create|Startup[\\/]+[^\n]{0,40}\.(lnk|bat|vbs|exe)"),
-    _r("persist-shellrc", WARN, "Modifies shell startup files", r">>\s*~?/?[^\s]*\.(bashrc|zshrc|profile|bash_profile)\b"),
+    _r("persist-shellrc", WARN, "Modifies shell startup files",
+       r"(\b(echo|printf|cat)\b[^\n]{0,200}(?<!>)>>|\btee\s+-a)\s*['\"]?(~|\$HOME|/home/\w+|/root)?/?[^\s'\"]*\.(bashrc|zshrc|profile|bash_profile)\b"),
     # Miners
     _r("miner-run", FAIL, "Starts a crypto miner", r"stratum\+(tcp|ssl)://[^\s'\"]+[^\n]{0,80}\s(-u|--user|-p|--pass)\b|"
        r"\bxmrig\b[^\n]{0,80}\s(-o|--url)\s"),
@@ -301,6 +305,8 @@ def _scan_member(res: ScanResult, tf: tarfile.TarFile, m: tarfile.TarInfo, rel: 
     if _check_executable(res, rel, head):
         return
     ext = _ext(rel)
+    if ext in BINARY_EXT and head.startswith(BINARY_MAGIC):
+        return  # e.g. a .png that starts like a PNG: not something an interpreter will run
     text, had_nul = _decode(head)
     if text is None and ext in BINARY_EXT:
         return  # an image/font/archive that really is one
@@ -406,7 +412,7 @@ def _scan_text(res: ScanResult, rel: str, text: str, t_end: float) -> None:
             res.hosts.setdefault(mu.group(1).lower(), loc(mu.start()))
             if len(res.hosts) >= MAX_HOSTS:
                 break
-    if not is_doc and len(res.ips) < MAX_HOSTS:
+    if not is_doc and not is_data and len(res.ips) < MAX_HOSTS:
         for mi in IPV4.finditer(text):
             if _public_ip(mi.group(1)):
                 res.ips.setdefault(mi.group(1), loc(mi.start()))
@@ -449,7 +455,9 @@ def _report_rule(res: ScanResult, rule: Rule, rel: str, line: int, m: re.Match, 
         # a .txt or .json file can still be run with `sh file`)
         sev = WARN
     line_start = m.string.rfind("\n", 0, m.start()) + 1
-    snippet = _snippet(m.string[line_start:line_start + 2000], m.start() - line_start)
+    line_end = m.string.find("\n", m.start())
+    line_end = len(m.string) if line_end < 0 else min(line_end, line_start + 2000)
+    snippet = _snippet(m.string[line_start:line_end], m.start() - line_start)
     res.add(sev, rule.title, snippet, f"{rel}:{line}", key=(rule.id, rel))
 
 

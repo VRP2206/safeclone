@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import __version__, docker, netlog, report as rpt, sandbox, scanner
-from .quarantine import ExtractError, safe_extract
+from .quarantine import ExtractError, safe_extract, symlink_warning
 from .urls import RepoURLError, parse_repo_url
 
 
@@ -188,11 +188,13 @@ def cmd_clone(args) -> int:
                 _log("Not copied.")
                 return 0
         try:
-            safe_extract(tar_path, dest, repo_url=repo.url)
+            missing = safe_extract(tar_path, dest, repo_url=repo.url)
         except (ExtractError, OSError) as exc:
             _log(f"Could not copy the repository safely: {exc}")
             return 1
         _log(f"Copied the clean clone (taken before any code ran) to {dest}")
+        if missing:
+            _log(symlink_warning(missing))
         if rep.verdict == rpt.WARN:
             _log("Note: the verdict was WARN. Read the report before running anything.")
     return 0
@@ -266,8 +268,10 @@ def cmd_session(args) -> int:
             print(sessions.wrap_untrusted(rpt.render_text(rep), limit=200_000))
             return VERDICT_EXIT.get(rep.verdict, 1)
         if args.sesscmd == "copy":
-            sessions.copy_out(args.id, args.dest)
+            missing = sessions.copy_out(args.id, args.dest)
             _log(f"Copied the clean clone (taken before any code ran) to {args.dest}")
+            if missing:
+                _log(symlink_warning(missing))
             return 0
         if args.sesscmd == "abort":
             sessions.abort(args.id)

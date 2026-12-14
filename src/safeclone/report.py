@@ -213,6 +213,9 @@ def render_text(report: Report) -> str:
     for e in report.executed:
         status = "timed out" if e.timed_out else f"exit {e.exit_code}"
         L.append(f"$ {clean(e.command)}   [{status}, {e.duration:.1f}s]")
+        tail = [ln for ln in (e.output or "").rstrip("\n").split("\n") if ln.strip()][-8:]
+        for ln in tail:
+            L.append(f"    | {clean(ln, 200)}")
     L.append("")
 
     net = report.network
@@ -238,11 +241,16 @@ def render_text(report: Report) -> str:
 
     L.append("Files changed outside the repository")
     L.append("-" * 60)
-    if not report.file_changes:
+    expected = [c for c in report.file_changes if c[1].startswith(EXPECTED_HOME_PREFIXES)
+                or c[1] in ("/home/runner", "/home/runner/.cache", "/home/runner/.local", "/home/runner/.npm", "/home")]
+    shown = [c for c in report.file_changes if c not in expected]
+    if not shown:
         L.append("(none)")
-    for kind, path in report.file_changes[:200]:
+    for kind, path in shown[:200]:
         L.append(f"  {clean(kind, 2)} {clean(path)}")
-    if len(report.file_changes) > 200:
-        L.append(f"  ... and {len(report.file_changes) - 200} more (see report.json)")
+    if len(shown) > 200:
+        L.append(f"  ... and {len(shown) - 200} more (see report.json)")
+    if expected:
+        L.append(f"  (+ {len(expected)} changes in package-manager caches such as ~/.cache/pip, listed in report.json)")
     L.append("")
     return "\n".join(L)

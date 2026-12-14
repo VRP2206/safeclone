@@ -111,8 +111,12 @@ def _plan(tf: tarfile.TarFile, top: str) -> list[tarfile.TarInfo]:
     return planned
 
 
-def safe_extract(tar_path: Path, dest: Path, top: str = "repo", repo_url: str | None = None) -> None:
-    """Extract `top/` from tar_path into dest (which must not exist yet)."""
+def safe_extract(tar_path: Path, dest: Path, top: str = "repo", repo_url: str | None = None) -> list[str]:
+    """Extract `top/` from tar_path into dest (which must not exist yet).
+
+    Returns the symlinks that could not be created (Windows without Developer
+    Mode cannot create symlinks; tarfile then copies the target file or skips it).
+    """
     if not hasattr(tarfile, "data_filter"):
         raise ExtractError("this Python is too old for safe extraction; use 3.10.12+, 3.11.4+ or 3.12+")
     dest = Path(dest)
@@ -126,8 +130,12 @@ def safe_extract(tar_path: Path, dest: Path, top: str = "repo", repo_url: str | 
         with tarfile.open(tar_path) as tf:
             members = _plan(tf, top)
             tf.extractall(staging, members=members, filter="data")
+        # tarfile falls back to copying the target (or skipping) when the OS
+        # refuses symlinks, so check for a real link, not just a path.
+        missing = [m.name for m in members if m.issym() and not (staging / m.name).is_symlink()]
         _neutralise_git_dir(staging / ".git", repo_url)
         staging.rename(dest)
+        return missing
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -171,3 +179,13 @@ def _neutralise_git_dir(git_dir: Path, repo_url: str | None) -> None:
         cfg.unlink()
     cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.chmod(cfg, 0o644)
+
+
+def symlink_warning(missing: list[str]) -> str:
+    """Explain symlinks that the OS refused to create (Windows without Developer Mode)."""
+    from .report import clean
+    shown = ", ".join(clean(m) for m in missing[:5])
+    more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+    return (f"Warning: {len(missing)} symlink(s) could not be created on this machine ({shown}{more}). "
+            "On Windows, turn on Developer Mode (or run git config core.symlinks true) and copy again "
+            "if the project needs them.")
