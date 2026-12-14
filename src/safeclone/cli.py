@@ -85,6 +85,7 @@ def cmd_clone(args) -> int:
     session = sandbox.Session(runtime=args.runtime, log=_log)
     rep = rpt.Report(repo_url=repo.url, session_id=session.id)
     raw: dict[str, str] = {}
+    allow: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="safeclone-") as tmp:
         tar_path = Path(tmp) / "repo.tar"
@@ -121,7 +122,8 @@ def cmd_clone(args) -> int:
         finally:
             session.teardown()
 
-        rpt.analyse(rep, repo.host)
+        rpt.analyse(rep, repo.host, allow=allow if rep.clone_ok else [],
+                    gateway_isolated=session.gateway_isolated, dns_leaks=session.dns_leaks)
         txt = rpt.write(rep, report_dir, raw)
         print(rpt.render_text(rep))
         _log(f"Report saved to {txt}")
@@ -140,7 +142,7 @@ def cmd_clone(args) -> int:
                 _log("Not copied.")
                 return 0
         try:
-            safe_extract(tar_path, dest)
+            safe_extract(tar_path, dest, repo_url=repo.url)
         except (ExtractError, OSError) as exc:
             _log(f"Could not copy the repository safely: {exc}")
             return 1

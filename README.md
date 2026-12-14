@@ -49,15 +49,27 @@ Reports are written to `./safeclone-reports/<repo>-<timestamp>/` (`report.txt`, 
 - A packet logger in the container's network namespace records **DNS lookups and any attempt to bypass the
   proxy** (raw TCP/UDP/ICMP). The sandbox's default route points at a "sinkhole" container that drops everything,
   so these attempts are seen with their destination and port, and never leave. They are treated as a FAIL.
+- The internal network is created with an isolated gateway (Docker 27.1+), so the sandbox cannot reach services
+  on the Docker host. The proxy only connects to public IP addresses on ports 443/80, so an allowed name cannot be
+  pointed at your LAN, the Docker host or a cloud metadata service.
 - Changes to files outside the repository (shell profiles, SSH keys, cron, system folders) are flagged.
 - git runs with hooks disabled, submodules not fetched, `file://` and `ext::` transports blocked, and Git LFS
   downloads skipped.
+- The copy you receive is checked for tricks that only work on macOS/Windows disks (case-colliding names,
+  entries written through symlinks, reserved Windows names), active git hooks are removed, and `.git/config` is
+  replaced with a clean one.
 - Optional: `--runtime runsc` runs the sandbox under [gVisor](https://gvisor.dev/) for a stronger boundary.
 
 ### Limits
 
+- Allowed package registries are reachable, and a determined attacker could use them (or services behind the
+  same CDN) to send data out. The report shows which registries were contacted.
+- Docker older than 27.1 cannot isolate the Docker host, and Docker older than 25.0.5 leaks DNS from internal
+  networks. safeclone warns about both; please keep Docker Desktop up to date.
+
 A container is not a perfect security boundary, and a well-written piece of malware can detect it is being
 watched and stay quiet. A PASS means nothing suspicious was *seen*, not that the code is proven safe.
+If no code was run, the verdict is NOT TESTED.
 
 ## Development
 

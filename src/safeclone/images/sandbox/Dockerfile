@@ -1,7 +1,7 @@
 # safeclone sandbox image: where the untrusted repository is cloned and run.
 # Based on the official Node image (Debian), which already ships git, Python 3,
 # gcc/make and curl, so a typical README can be followed.
-FROM node:22-bookworm
+FROM node:22-bookworm@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925e64b296611a31
 # Extra tools: pip/venv for Python projects, git-lfs, strace for process tracing.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-pip python3-venv git-lfs strace \

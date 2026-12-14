@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +31,10 @@ from .docker import LABEL, DockerError
 
 PROXY_ALIAS = "safeclone-proxy"
 PROXY_PORT = 3128
+LOG_OPTS = ["--log-driver", "json-file", "--log-opt", "max-size=20m", "--log-opt", "max-file=1"]
+MAX_OUTPUT = 5 * 1024 * 1024          # bytes of output kept per command
+MAX_SNAPSHOT = 2 * 1024 * 1024 * 1024  # largest clone that will be copied out
+DNS_PROBE_NAME = "example.com"
 
 DEFAULT_RUN_ALLOW = [
     # Python
@@ -74,6 +77,8 @@ class Session:
     log: callable = print
     id: str = field(default_factory=lambda: secrets.token_hex(4))
     started: bool = False
+    gateway_isolated: bool = False
+    dns_leaks: bool = False
     sinkhole_ok: bool = False
 
     # -- names -------------------------------------------------------------
@@ -104,15 +109,26 @@ class Session:
         label = f"{LABEL}={self.id}"
         self.started = True
 
-        docker.run(["network", "create", "--internal", "--label", label, self.net])
+        # --internal: no route out. gateway_mode isolated (Docker 27.1+): the
+        # host gets no address on this network, so the sandbox cannot reach
+        # services listening on the Docker host either.
+        net_args = ["network", "create", "--internal", "--label", label]
+        if docker.server_version_tuple() >= (27, 1):
+            net_args += ["-o", "com.docker.network.bridge.gateway_mode_ipv4=isolated"]
+            self.gateway_isolated = True
+        else:
+            self.log("Warning: Docker older than 27.1; the sandbox can reach services on the Docker host. "
+                     "Update Docker Desktop for full isolation.")
+        docker.run(net_args + [self.net])
 
         # Proxy: starts on the default bridge (internet), then joins the internal network.
         docker.run([
             "create", "--name", self.proxy, "--label", label, "--network", self.proxy_network,
             "--read-only", "--tmpfs", "/run/safeclone:uid=10001,gid=10001,mode=0700",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--memory", "256m", "--pids-limit", "128",
+            "--memory", "256m", "--pids-limit", "128", *LOG_OPTS,
             "-e", "SAFECLONE_ALLOW=",
+            "-e", f"SAFECLONE_UNSAFE_TEST_UPSTREAM={'1' if os.environ.get('SAFECLONE_UNSAFE_TEST_UPSTREAM') == '1' else '0'}",
             monitor_img,
         ])
         docker.run(["network", "connect", "--alias", PROXY_ALIAS, self.net, self.proxy])
@@ -163,13 +179,17 @@ class Session:
             self.log("Warning: could not add the sinkhole route; direct connection attempts may go unseen. "
                      + setup.stderr.decode(errors="replace").strip()[-200:])
 
+        if self.check_dns_leak():
+            self.log("WARNING: outside DNS names resolve inside the sandbox. Your Docker version leaks DNS from "
+                     "internal networks (CVE-2024-29018); code could use it to send data out. Update Docker.")
+
         # Packet logger inside the sandbox's network namespace. It needs a raw
         # socket (NET_RAW), which the sandbox itself does not get.
         docker.run([
             "run", "-d", "--name", self.tap, "--label", label,
             "--network", f"container:{self.box}",
             "--user", "root", "--cap-drop", "ALL", "--cap-add", "NET_RAW",
-            "--security-opt", "no-new-privileges", "--read-only", "--memory", "128m",
+            "--security-opt", "no-new-privileges", "--read-only", "--memory", "128m", *LOG_OPTS,
             monitor_img, "python", "-u", "/opt/safeclone/sniffer.py",
         ])
         self._wait_for_tap()
@@ -209,43 +229,63 @@ class Session:
     def snapshot(self, dest_tar: Path) -> None:
         """Copy the repository out as a tar stream, before anything runs."""
         dest_tar.parent.mkdir(parents=True, exist_ok=True)
-        with open(dest_tar, "wb") as fh:
-            proc = subprocess.run([docker.docker_bin(), "cp", f"{self.box}:/work/repo", "-"],
-                                  stdout=fh, stderr=subprocess.PIPE, timeout=600)
-        if proc.returncode != 0:
-            raise DockerError(f"could not copy the clone out of the sandbox: {proc.stderr.decode(errors='replace')}")
+        rc, _, truncated = docker.run_capped(["cp", f"{self.box}:/work/repo", "-"], timeout=900,
+                                             cap=MAX_SNAPSHOT, stdout_path=dest_tar)
+        if truncated:
+            raise DockerError(f"the clone is larger than {MAX_SNAPSHOT // 2**20} MB; refusing to copy it out")
+        if rc != 0:
+            raise DockerError("could not copy the clone out of the sandbox")
 
     def exec(self, command: str, *, workdir: str = "/work/repo", timeout: int = 900) -> ExecResult:
         t0 = time.time()
         # `timeout` runs inside the container so the whole process group is killed there;
         # the outer timeout is only a backstop if the docker CLI itself hangs.
         inner = ["timeout", "--kill-after=5", str(timeout), "bash", "-lc", command]
-        try:
-            proc = docker.run(["exec", "-w", workdir, self.box, *inner], check=False, timeout=timeout + 30)
-        except DockerError:
-            return ExecResult(command, None, "", time.time() - t0, timed_out=True)
-        output = (proc.stdout + proc.stderr).decode(errors="replace")
-        timed_out = proc.returncode in (124, 137) and time.time() - t0 >= timeout
-        return ExecResult(command, proc.returncode, output, time.time() - t0, timed_out=timed_out)
+        rc, data, truncated = docker.run_capped(["exec", "-w", workdir, self.box, *inner],
+                                                timeout=timeout + 30, cap=MAX_OUTPUT)
+        output = data.decode(errors="replace")
+        if truncated:
+            output += f"\n[safeclone: output truncated at {MAX_OUTPUT} bytes]\n"
+        elapsed = time.time() - t0
+        timed_out = rc is None or (rc in (124, 137) and elapsed >= timeout)
+        return ExecResult(command, rc, output, elapsed, timed_out=timed_out)
 
     # -- evidence ----------------------------------------------------------
     def proxy_ips(self) -> set[str]:
         fmt = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
         return set(docker.out(["inspect", "-f", fmt, self.proxy]).split())
 
+    def _logs(self, name: str) -> str:
+        _, data, _ = docker.run_capped(["logs", name], timeout=60, cap=25 * 1024 * 1024)
+        return data.decode(errors="replace")
+
     def proxy_log(self) -> str:
-        return docker.run(["logs", self.proxy], check=False).stdout.decode(errors="replace")
+        return self._logs(self.proxy)
 
     def tap_log(self) -> str:
-        return docker.run(["logs", self.tap], check=False).stdout.decode(errors="replace")
+        return self._logs(self.tap)
+
+    def check_dns_leak(self) -> bool:
+        """True if an outside name resolves from inside the sandbox (old Docker, CVE-2024-29018)."""
+        probe = ("python3 -c \"import socket\ntry:\n socket.getaddrinfo('%s', 443)\n print('LEAK')\n"
+                 "except Exception:\n print('OK')\"" % DNS_PROBE_NAME)
+        res = self.exec(probe, workdir="/work", timeout=20)
+        self.dns_leaks = "LEAK" in res.output
+        return self.dns_leaks
 
     def file_changes(self) -> list[tuple[str, str]]:
         """(kind, path) for every file the sandbox added (A), changed (C) or deleted (D)."""
-        rows = docker.out(["diff", self.box], check=False).splitlines()
+        _, data, _ = docker.run_capped(["diff", self.box], timeout=120, cap=10 * 1024 * 1024)
+        rows: list[list[str]] = []
+        for line in data.decode(errors="replace").split("\n"):
+            if line[:3] in ("A /", "C /", "D /"):
+                rows.append([line[0], line[2:]])
+            elif rows and line:
+                # A file name containing a newline: keep it as one (flagged) path.
+                rows[-1][1] += "\n" + line
         result = []
-        for row in rows:
-            kind, _, path = row.partition(" ")
-            if path.startswith(("/work/repo/", "/proc", "/sys", "/dev")) or path == "/work/repo":
+        for kind, path in rows:
+            if path.startswith(("/work/repo/", "/proc/", "/sys/", "/dev/")) or path in ("/work/repo", "/work"):
                 continue
             result.append((kind, path))
         return result

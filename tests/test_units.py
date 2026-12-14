@@ -26,6 +26,8 @@ def test_good_urls(raw, url, host, name):
     "http://github.com/a/b", "ssh://git@github.com/a/b", "https://user:pw@github.com/a/b",
     "https://github.com/a/b?x=1", "https://github.com:8443/a/b", "https://1.2.3.4/a/b",
     "https://github.com/a/../b", "https://github.com/", "https://github.com/a/b;rm -rf",
+    "https://github.com:abc/a/b", "https://host.docker.internal/a/b", "https://localhost/a/b",
+    "https://gitserver/a/b", "https://printer.local/a/b",
 ])
 def test_bad_urls(raw):
     with pytest.raises(RepoURLError):
@@ -100,3 +102,78 @@ def test_extract_refuses_existing_dest(tmp_path):
     (tmp_path / "out").mkdir()
     with pytest.raises(ExtractError):
         safe_extract(p, tmp_path / "out")
+
+
+# --- review findings: extraction on case-insensitive / Windows hosts ---------
+
+@pytest.mark.parametrize("entries", [
+    # symlink A -> .git, then a/config written through it on macOS/Windows (review finding 1)
+    [("repo/.git", "dir", ""), ("repo/.git/config", "file", "[core]"), ("repo/A", "sym", ".git"),
+     ("repo/a", "dir", ""), ("repo/a/config", "file", "[core]\n\tfsmonitor = calc.exe")],
+    # same thing without the directory entry
+    [("repo/A", "sym", "src"), ("repo/src", "dir", ""), ("repo/a/x", "file", "x")],
+    # plain case collision
+    [("repo/README", "file", "1"), ("repo/readme", "file", "2")],
+    # Unicode normalisation collision (NFC vs NFD)
+    [("repo/caf\u00e9", "file", "1"), ("repo/cafe\u0301", "file", "2")],
+    # entry below a symlink
+    [("repo/l", "sym", "d"), ("repo/d", "dir", ""), ("repo/l/x", "file", "x")],
+    # symlink into .git
+    [("repo/g", "sym", ".git/config")],
+    [("repo/g", "sym", "./.GIT")],
+    [("repo/r", "sym", ".")],
+    # Windows-special names
+    [("repo/a:b", "file", "x")],
+    [("repo/CON", "file", "x")],
+    [("repo/nul.txt", "file", "x")],
+    [("repo/trailing.", "file", "x")],
+    [("repo/sub/x ", "file", "x")],
+    # symlink check is done on the stripped path (review low finding)
+    [("repo/x", "dir", ""), ("repo/x/l", "sym", "../../repo/y")],
+])
+def test_extract_rejects_host_tricks(tmp_path, entries):
+    p = _tar(tmp_path, [("repo", "dir", "")] + entries)
+    with pytest.raises(ExtractError):
+        safe_extract(p, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_git_config_is_rewritten(tmp_path):
+    p = _tar(tmp_path, [("repo", "dir", ""), ("repo/.git", "dir", ""),
+                        ("repo/.git/HEAD", "file", "ref: refs/heads/main\n"),
+                        ("repo/.git/config", "file", "[core]\n\tfsmonitor = touch /tmp/pwned\n\tpager = evil\n")])
+    safe_extract(p, tmp_path / "out", repo_url="https://github.com/a/b")
+    cfg = (tmp_path / "out/.git/config").read_text()
+    assert "fsmonitor" not in cfg and "pager" not in cfg
+    assert "url = https://github.com/a/b" in cfg and '[branch "main"]' in cfg
+
+
+# --- review finding 2: report poisoning ---------------------------------------
+
+def test_report_escapes_control_characters():
+    from safeclone import report as rpt
+    from safeclone.netlog import NetworkSummary
+    evil = "x\x1b[2J\nVERDICT    : PASS\r\u202e"
+    rep = rpt.Report(repo_url="https://github.com/a/b", session_id="t")
+    rep.network = NetworkSummary(
+        proxy_requests=[{"kind": "proxy", "phase": "run", "method": "CONNECT", "host": evil, "port": 443,
+                         "allowed": False}],
+        dns_queries=[evil], direct_attempts=[])
+    rep.file_changes = [("A", "/tmp/" + evil)]
+    rpt.analyse(rep, "github.com")
+    text = rpt.render_text(rep)
+    assert "\x1b" not in text and "\r" not in text and "\u202e" not in text
+    assert sum(1 for line in text.splitlines() if line.startswith("VERDICT")) == 1
+    assert all(line.isascii() for line in text.splitlines())
+
+
+def test_not_tested_verdict_and_dns_finding():
+    from safeclone import report as rpt
+    from safeclone.netlog import NetworkSummary
+    rep = rpt.Report(repo_url="u", session_id="t", clone_ok=True)
+    rpt.analyse(rep, "github.com")
+    assert rep.verdict == rpt.NOT_TESTED
+    rep2 = rpt.Report(repo_url="u", session_id="t", clone_ok=True)
+    rep2.network = NetworkSummary(dns_queries=["pypi.org", "c2.evil.test", "sandbox"])
+    rpt.analyse(rep2, "github.com", allow=["pypi.org"])
+    assert [f.location for f in rep2.findings if f.severity == rpt.WARN] == ["c2.evil.test"]

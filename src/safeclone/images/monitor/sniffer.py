@@ -23,6 +23,16 @@ ETH_P_ALL = 0x0003
 PACKET_OUTGOING = 4
 QTYPES = {1: "A", 2: "NS", 5: "CNAME", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 255: "ANY"}
 DOCKER_DNS = "127.0.0.11"
+MAX_KEYS = 20000
+_seen = set()
+
+
+def emit_once(key, **ev):
+    """Emit each distinct event once, so a flood cannot grow the log without limit."""
+    if key in _seen or len(_seen) >= MAX_KEYS:
+        return
+    _seen.add(key)
+    emit(**ev)
 
 
 def emit(**ev):
@@ -59,20 +69,20 @@ def handle_l4(proto: int, src: str, dst: str, l4: bytes):
         dport = struct.unpack("!H", l4[2:4])[0]
         flags = l4[13]
         if flags & 0x02 and not flags & 0x10:  # SYN without ACK: a new connection
-            emit(kind="conn", proto="tcp", src=src, dst=dst, port=dport)
+            emit_once(("tcp", dst, dport), kind="conn", proto="tcp", src=src, dst=dst, port=dport)
     elif proto == 17 and len(l4) >= 8:  # UDP
         sport, dport = struct.unpack("!HH", l4[:4])
         payload = l4[8:]
         if dport == 53 or dst == DOCKER_DNS:
             q = parse_dns_query(payload)
             if q:
-                emit(kind="dns", name=q[0], qtype=q[1], dst=dst)
+                emit_once(("dns",) + q, kind="dns", name=q[0], qtype=q[1], dst=dst)
             return
         if sport == 53 or src == DOCKER_DNS:
             return  # resolver replies
-        emit(kind="conn", proto="udp", src=src, dst=dst, port=dport)
+        emit_once(("udp", dst, dport), kind="conn", proto="udp", src=src, dst=dst, port=dport)
     elif proto in (1, 58):  # ICMP / ICMPv6
-        emit(kind="conn", proto="icmp", src=src, dst=dst, port=0)
+        emit_once(("icmp", dst), kind="conn", proto="icmp", src=src, dst=dst, port=0)
 
 
 def handle_frame(frame: bytes):
@@ -100,10 +110,12 @@ def main():
         frame, addr = s.recvfrom(65535)
         if addr[2] != PACKET_OUTGOING:
             continue
+        if addr[0] == "lo" and b"\x7f\x00\x00\x0b" not in frame[26:34]:
+            continue  # on loopback only DNS to Docker's resolver (127.0.0.11) is of interest
         try:
             handle_frame(frame)
         except Exception as exc:  # never die on a malformed packet
-            emit(kind="sniffer_error", error=str(exc))
+            emit_once(("err", str(exc)[:80]), kind="sniffer_error", error=str(exc)[:200])
 
 
 if __name__ == "__main__":

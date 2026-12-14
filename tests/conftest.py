@@ -21,6 +21,10 @@ def fake_internet():
     """
     if not _docker_ok():
         pytest.skip("Docker is not available")
+    # The local git server is on a private network and port 8080, which the
+    # proxy refuses in normal use. Tests that check that refusal unset this.
+    mp = pytest.MonkeyPatch()
+    mp.setenv("SAFECLONE_UNSAFE_TEST_UPSTREAM", "1")
     net = "safeclone-test-fakenet"
     server = "safeclone-test-gitserver"
     subprocess.run(["docker", "rm", "-f", server], capture_output=True)
@@ -48,5 +52,6 @@ def fake_internet():
         return f"http://gitserver:8080/{name}.git"
 
     yield net, "gitserver", make_repo
+    mp.undo()
     subprocess.run(["docker", "rm", "-f", server], capture_output=True)
     subprocess.run(["docker", "network", "rm", net], capture_output=True)

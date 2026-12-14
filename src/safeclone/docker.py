@@ -73,3 +73,60 @@ def ensure_image(kind: str, log=print) -> str:
     log(f"Building {kind} image (first run only, this can take a few minutes)...")
     run(["build", "-t", tag, str(_image_dir(kind))], timeout=1800)
     return tag
+
+
+def run_capped(args: list[str], *, timeout: float, cap: int, stdout_path=None):
+    """Run docker with stdout+stderr read in chunks and at most `cap` bytes kept.
+
+    Used for anything whose output the sandbox controls, so a command that
+    prints forever cannot exhaust the host's memory or disk. When stdout_path
+    is given, output is written there instead of kept in memory.
+    Returns (returncode or None on timeout, data bytes, truncated flag).
+    """
+    import threading
+
+    proc = subprocess.Popen([docker_bin(), *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    kept = bytearray()
+    sink = open(stdout_path, "wb") if stdout_path else None
+    state = {"n": 0, "truncated": False}
+
+    def reader():
+        while True:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            room = cap - state["n"]
+            if room > 0:
+                part = chunk[:room]
+                if sink:
+                    sink.write(part)
+                else:
+                    kept.extend(part)
+                state["n"] += len(part)
+            if len(chunk) > max(room, 0):
+                state["truncated"] = True
+                if sink:  # a size-capped copy is useless if cut; stop early
+                    proc.kill()
+                    break
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        rc = None
+    t.join(timeout=10)
+    if sink:
+        sink.close()
+    return rc, bytes(kept), state["truncated"]
+
+
+def server_version_tuple() -> tuple[int, ...]:
+    v = out(["version", "--format", "{{.Server.Version}}"], check=False)
+    nums = []
+    for part in v.split("-")[0].split("."):
+        if part.isdigit():
+            nums.append(int(part))
+    return tuple(nums) or (0,)

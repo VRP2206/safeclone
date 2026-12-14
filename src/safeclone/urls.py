@@ -43,12 +43,19 @@ def parse_repo_url(raw: str) -> RepoURL:
         raise RepoURLError("URLs with embedded credentials are not allowed")
     if parts.query or parts.fragment:
         raise RepoURLError("URLs with a query string or fragment are not allowed")
-    if parts.port not in (None, 443):
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise RepoURLError("invalid port in URL") from exc
+    if port not in (None, 443):
         raise RepoURLError("custom ports are not supported")
 
     host = (parts.hostname or "").lower()
     if not _HOST_OK.match(host) or re.fullmatch(r"[\d.]+", host):
         raise RepoURLError(f"invalid or numeric host name: {host!r}")
+    if host in ("localhost",) or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")) \
+            or "." not in host:
+        raise RepoURLError(f"refusing local or internal host name: {host!r}")
     path = parts.path.rstrip("/")
     if not _PATH_OK.match(path) or "/../" in path + "/" or "/./" in path + "/":
         raise RepoURLError("invalid repository path")

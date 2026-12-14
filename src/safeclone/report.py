@@ -10,8 +10,32 @@ from pathlib import Path
 from .netlog import NetworkSummary
 from .sandbox import ExecResult
 
-PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
-_ORDER = {PASS: 0, WARN: 1, FAIL: 2}
+INFO, PASS, WARN, FAIL = "INFO", "PASS", "WARN", "FAIL"
+NOT_TESTED = "NOT TESTED"
+_ORDER = {INFO: 0, PASS: 0, WARN: 1, FAIL: 2}
+_MAX_FIELD = 300
+
+
+def clean(value, limit: int = _MAX_FIELD) -> str:
+    """Make a sandbox-controlled string safe to print.
+
+    Anything outside printable ASCII (newlines, escape sequences, other
+    control or Unicode trickery such as right-to-left overrides) is shown as
+    an escape, so the code under test cannot draw a fake verdict in the
+    terminal or forge lines in report.txt.
+    """
+    text = str(value)
+    out = []
+    for ch in text:
+        o = ord(ch)
+        if 0x20 <= o < 0x7F:
+            out.append(ch)
+        elif o < 0x100:
+            out.append(f"\\x{o:02x}")
+        else:
+            out.append(f"\\u{o:04x}" if o < 0x10000 else f"\\U{o:08x}")
+    s = "".join(out)
+    return s if len(s) <= limit else s[:limit] + "...(cut)"
 
 SENSITIVE_PREFIXES = (
     "/home/runner/.ssh", "/home/runner/.bashrc", "/home/runner/.profile", "/home/runner/.bash_profile",
@@ -23,7 +47,7 @@ EXPECTED_HOME_PREFIXES = ("/home/runner/.cache", "/home/runner/.npm", "/home/run
 
 @dataclass
 class Finding:
-    severity: str  # PASS / WARN / FAIL
+    severity: str  # INFO / PASS / WARN / FAIL
     title: str
     detail: str = ""
     location: str = ""  # file:line for code findings, host for network ones
@@ -46,11 +70,40 @@ class Report:
         for f in self.findings:
             if _ORDER[f.severity] > _ORDER[worst]:
                 worst = f.severity
+        if worst == PASS and not self.executed:
+            return NOT_TESTED
         return worst
 
 
-def analyse(report: Report, repo_host: str) -> None:
+def _host_matches(host: str, rules: list[str]) -> bool:
+    host = host.lower().rstrip(".")
+    for rule in rules:
+        rule = rule.lower()
+        if rule.startswith("*."):
+            if host == rule[2:] or host.endswith(rule[1:]):
+                return True
+        elif host == rule:
+            return True
+    return False
+
+
+def analyse(report: Report, repo_host: str, allow: list[str] | None = None,
+            gateway_isolated: bool = True, dns_leaks: bool = False) -> None:
     net = report.network
+    allow = list(allow or []) + [repo_host]
+    if dns_leaks:
+        report.findings.append(Finding(
+            WARN, "DNS can leave the sandbox on this Docker version",
+            "Outside names resolved inside the sandbox (CVE-2024-29018). Code could have used DNS to send data "
+            "out. Update Docker Desktop."))
+    if not gateway_isolated:
+        report.findings.append(Finding(
+            INFO, "Docker host was reachable from the sandbox",
+            "Docker is older than 27.1, so the sandbox could reach services on the Docker host."))
+    for name in net.dns_queries:
+        if "." in name.rstrip(".") and not _host_matches(name, allow):
+            report.findings.append(Finding(WARN, "Looked up a host name directly (not through the proxy)",
+                                           name, name))
     for r in net.blocked:
         report.findings.append(Finding(
             WARN, "Blocked network request",
@@ -74,11 +127,17 @@ def analyse(report: Report, repo_host: str) -> None:
         elif path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")) and kind == "A":
             report.findings.append(Finding(WARN, "Wrote to a temp directory", path, path))
 
+    for e in report.executed:
+        if e.timed_out:
+            report.findings.append(Finding(INFO, "Command was stopped at the time limit", e.command))
+        elif e.exit_code not in (0, None):
+            report.findings.append(Finding(INFO, f"Command exited with code {e.exit_code}", e.command))
+
     if not report.clone_ok:
-        report.findings.append(Finding(WARN, "Clone failed", "See exec log for the git output."))
+        report.findings.append(Finding(WARN, "Clone failed", "See clone.log for the git output."))
     if not report.executed:
         report.findings.append(Finding(
-            PASS, "Repository was only cloned",
+            INFO, "Repository was only cloned",
             "No repository code was executed in this run, so runtime behaviour was not tested."))
 
 
@@ -108,7 +167,7 @@ def render_text(report: Report) -> str:
     L = []
     L.append("safeclone report")
     L.append("=" * 60)
-    L.append(f"Repository : {report.repo_url}")
+    L.append(f"Repository : {clean(report.repo_url)}")
     L.append(f"Date       : {report.created}")
     L.append(f"Session    : {report.session_id}")
     L.append(f"VERDICT    : {report.verdict}")
@@ -118,9 +177,9 @@ def render_text(report: Report) -> str:
     L.append("Findings")
     L.append("-" * 60)
     for f in order:
-        L.append(f"[{f.severity}] {f.title}")
+        L.append(f"[{f.severity}] {clean(f.title)}")
         if f.detail:
-            L.append(f"       {f.detail}")
+            L.append(f"       {clean(f.detail)}")
     L.append("")
 
     L.append("Commands run in the sandbox")
@@ -129,7 +188,7 @@ def render_text(report: Report) -> str:
         L.append("(none)")
     for e in report.executed:
         status = "timed out" if e.timed_out else f"exit {e.exit_code}"
-        L.append(f"$ {e.command}   [{status}, {e.duration:.1f}s]")
+        L.append(f"$ {clean(e.command)}   [{status}, {e.duration:.1f}s]")
     L.append("")
 
     net = report.network
@@ -138,11 +197,12 @@ def render_text(report: Report) -> str:
     L.append(f"Requests through proxy : {len(net.proxy_requests)} ({len(net.blocked)} blocked)")
     for r in net.proxy_requests:
         mark = "allowed" if r.get("allowed") else "BLOCKED"
-        L.append(f"  {mark:8} [{r.get('phase')}] {r.get('method')} {r.get('host')}:{r.get('port')}")
-    L.append(f"DNS lookups            : {', '.join(net.dns_queries) or '(none)'}")
+        L.append(f"  {mark:8} [{clean(r.get('phase'), 20)}] {clean(r.get('method'), 20)} "
+                 f"{clean(r.get('host'))}:{clean(r.get('port'), 10)}")
+    L.append(f"DNS lookups            : {', '.join(clean(n) for n in net.dns_queries) or '(none)'}")
     L.append(f"Direct connections     : {len(net.direct_attempts)}")
     for d in net.direct_attempts:
-        L.append(f"  {d['proto']} {d['dst']}:{d['port']}")
+        L.append(f"  {clean(d['proto'], 10)} {clean(d['dst'])}:{clean(d['port'], 10)}")
     L.append("")
 
     L.append("Files changed outside the repository")
@@ -150,7 +210,7 @@ def render_text(report: Report) -> str:
     if not report.file_changes:
         L.append("(none)")
     for kind, path in report.file_changes[:200]:
-        L.append(f"  {kind} {path}")
+        L.append(f"  {clean(kind, 2)} {clean(path)}")
     if len(report.file_changes) > 200:
         L.append(f"  ... and {len(report.file_changes) - 200} more (see report.json)")
     L.append("")

@@ -7,7 +7,7 @@ import tarfile
 
 import pytest
 
-from safeclone import netlog, report as rpt, sandbox
+from safeclone import docker, netlog, report as rpt, sandbox
 from safeclone.quarantine import safe_extract
 
 pytestmark = pytest.mark.docker
@@ -40,6 +40,7 @@ def test_benign_repo_passes(fake_internet, tmp_path):
     assert rep.executed[0].exit_code == 0
     assert "hi" in rep.executed[0].output
     assert rep.verdict == rpt.PASS, rpt.render_text(rep)
+    assert not any(f.severity == rpt.WARN for f in rep.findings)
     # the clone itself went through the proxy, to the git host only
     hosts = {r["host"] for r in rep.network.allowed}
     assert hosts == {"gitserver"}
@@ -107,6 +108,76 @@ def test_command_timeout(fake_internet, tmp_path):
         assert r.timed_out
         # session still usable after a timeout
         assert s.exec("echo alive", timeout=10).output.strip() == "alive"
+    finally:
+        s.teardown()
+
+
+def test_docker_host_unreachable(fake_internet, tmp_path):
+    """Review finding 3: no route to services on the Docker host via the network gateway."""
+    net, host, make_repo = fake_internet
+    url = make_repo("gw", {"a": "a"})
+    s = sandbox.Session(proxy_network=net, log=lambda *_: None)
+    try:
+        s.start()
+        assert s.gateway_isolated
+        gw = docker.out(["network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}}{{end}}", s.net])
+        code = ("import socket,sys\n"
+                "ok=0\n"
+                "for p in (22,80,2375,8080):\n"
+                " s=socket.socket(); s.settimeout(2)\n"
+                " try:\n  s.connect((sys.argv[1],p)); ok+=1\n"
+                " except Exception: pass\n"
+                "print('connected', ok)")
+        r = s.exec(f"python3 -c \"{code}\" {gw or '172.30.0.1'}", workdir="/work", timeout=30)
+        assert "connected 0" in r.output, r.output
+    finally:
+        s.teardown()
+
+
+def test_proxy_refuses_private_addresses_and_odd_ports(fake_internet, tmp_path, monkeypatch):
+    """Review finding 4: an allowed name that resolves to a private IP is refused."""
+    net, host, make_repo = fake_internet
+    monkeypatch.setenv("SAFECLONE_UNSAFE_TEST_UPSTREAM", "0")
+    s = sandbox.Session(proxy_network=net, log=lambda *_: None)
+    try:
+        s.start()
+        s.set_policy("run", ["gitserver"])
+        r1 = s.exec("curl -s -o /dev/null -w '%{http_code}' -m 10 http://gitserver/", workdir="/work", timeout=30)
+        r2 = s.exec("curl -s -o /dev/null -w '%{http_code}' -m 10 http://gitserver:8080/", workdir="/work", timeout=30)
+        assert r1.output.strip() == "502", r1.output   # allowed name, private IP -> refused upstream
+        assert r2.output.strip() == "403", r2.output   # wrong port -> blocked
+    finally:
+        s.teardown()
+
+
+def test_proxy_rejects_control_characters(fake_internet, tmp_path):
+    """Review finding 2: request lines with control characters are refused and logged safely."""
+    net, host, make_repo = fake_internet
+    s = sandbox.Session(proxy_network=net, log=lambda *_: None)
+    try:
+        s.start()
+        code = ("import socket\n"
+                "c=socket.create_connection(('safeclone-proxy',3128))\n"
+                "c.sendall(b'CONNECT a\\x1b[2Jb:443 HTTP/1.1\\r\\n\\r\\n')\n"
+                "print(c.recv(100))")
+        r = s.exec(f"python3 -c \"{code}\"", workdir="/work", timeout=30)
+        assert "400" in r.output, r.output
+        events = netlog.parse_proxy_log(s.proxy_log())
+        assert all("\x1b" not in str(e.get("host")) for e in events)
+    finally:
+        s.teardown()
+
+
+def test_endless_output_is_capped(fake_internet, tmp_path):
+    """Review finding 6: `yes` cannot fill the host's memory."""
+    net, host, make_repo = fake_internet
+    s = sandbox.Session(proxy_network=net, log=lambda *_: None)
+    try:
+        s.start()
+        r = s.exec("yes", workdir="/work", timeout=8)
+        assert r.timed_out
+        assert len(r.output) <= sandbox.MAX_OUTPUT + 200
+        assert "output truncated" in r.output
     finally:
         s.teardown()
 
