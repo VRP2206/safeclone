@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--offline", action="store_true",
                    help="skip the online check of dependency names against the OSV malicious-package database")
     c.add_argument("--no-static", action="store_true", help="skip the static scan")
+    c.add_argument("--scan-timeout", type=int, default=600, help="seconds the static scan may take (default 600)")
 
     sub.add_parser("doctor", help="check that Docker is installed and running, and build images")
     sub.add_parser("cleanup", help="remove sandbox containers left behind by interrupted runs")
@@ -104,7 +105,7 @@ def cmd_clone(args) -> int:
                 session.snapshot(tar_path)  # pristine copy, before anything runs
                 if not args.no_static:
                     _log("Scanning the code (static scan)...")
-                    scan = scanner.scan_tar(tar_path, osv=not args.offline)
+                    scan = scanner.scan_tar(tar_path, osv=not args.offline, deadline=args.scan_timeout)
                     rep.findings.extend(scan.findings)
                     rep.static_summary = scanner.summary_lines(scan)
                     rep.static_ran = True

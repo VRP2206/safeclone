@@ -39,7 +39,7 @@ from .report import FAIL, INFO, WARN, Finding, _ORDER
 
 MAX_FILE = 2 * 1024 * 1024          # bytes scanned from the head (and tail) of one file
 MAX_TOTAL = 400 * 1024 * 1024       # bytes read in total before the scan is declared incomplete
-DEADLINE = 180.0                    # seconds
+DEADLINE = 600.0                    # seconds (override with --scan-timeout)
 MAX_PER_RULE_FILE = 5               # findings per (rule, file)
 MAX_FINDINGS = 1000                 # findings overall
 MAX_DEPS_PER_FILE = 2000
@@ -248,8 +248,8 @@ def _decode(data: bytes) -> tuple[str | None, bool]:
         return data.decode("utf-16-be", errors="replace"), False
     had_nul = b"\x00" in data
     if sample:
-        printable = sum(1 for b in sample if 32 <= b < 127 or b in (9, 10, 13) or b >= 0x80)
-        if printable / len(sample) < 0.85:
+        printable = len(data) - len(data.translate(None, bytes(range(32, 127)) + b"\t\n\r" + bytes(range(128, 256))))
+        if printable / len(data) < 0.85:
             return None, had_nul
     return data.replace(b"\x00", b" ").decode("utf-8", errors="replace"), had_nul
 
@@ -301,13 +301,15 @@ def _scan_member(res: ScanResult, tf: tarfile.TarFile, m: tarfile.TarInfo, rel: 
     if _check_executable(res, rel, head):
         return
     ext = _ext(rel)
-    if head.startswith(BINARY_MAGIC):
-        return  # an image/font/archive; interpreters cannot run these bytes as a script
     text, had_nul = _decode(head)
+    if text is None and (ext in BINARY_EXT or head.startswith(BINARY_MAGIC)):
+        return  # an image/font/archive that really is one
     if text is None:
-        if ext not in BINARY_EXT and not head.startswith(BINARY_MAGIC):
-            res.add(INFO, "Unrecognised binary file not scanned", "", rel)
-        return
+        # Mostly non-printable but not a known binary type: a script can hide
+        # behind a comment full of control bytes, so scan it anyway.
+        sev = WARN if (ext in SCRIPT_EXT or not TEST_DIR.search(rel)) else INFO
+        res.add(sev, "Mostly binary content in a file that is not a known binary type", "", rel)
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", head.decode("latin-1"))
     if m.size > MAX_FILE:
         res.partial_files += 1
         res.add(WARN, "Very large text file (only the start and end were scanned)", f"{m.size // 1024} KB", rel)
@@ -438,9 +440,10 @@ def _joined_line(joined: str, removed: list[int], offset: int) -> int:
 
 def _report_rule(res: ScanResult, rule: Rule, rel: str, line: int, m: re.Match, downgrade: bool) -> None:
     sev = rule.severity
-    if downgrade:
-        # mentioned in documentation or data, not code that runs
-        sev = WARN if sev == FAIL else INFO
+    if downgrade and sev == FAIL:
+        # mentioned in documentation or data, not code that runs (WARN stays WARN:
+        # a .txt or .json file can still be run with `sh file`)
+        sev = WARN
     line_start = m.string.rfind("\n", 0, m.start()) + 1
     snippet = _snippet(m.string[line_start:line_start + 2000], m.start() - line_start)
     res.add(sev, rule.title, snippet, f"{rel}:{line}", key=(rule.id, rel))
@@ -448,6 +451,10 @@ def _report_rule(res: ScanResult, rule: Rule, rel: str, line: int, m: re.Match, 
 
 def _add_dep(res: ScanResult, eco: str, name: str, loc: str, counter: list) -> None:
     if counter[0] >= MAX_DEPS_PER_FILE:
+        if counter[0] == MAX_DEPS_PER_FILE:
+            counter[0] += 1
+            res.add(WARN, "Too many dependencies in one file; the rest were not checked",
+                    f"more than {MAX_DEPS_PER_FILE}", loc.rsplit(":", 1)[0])
         return
     counter[0] += 1
     res.dependencies.append((eco, name, loc))
@@ -496,7 +503,7 @@ def _scan_special_file(res: ScanResult, rel: str, text: str, lines: _Lines) -> N
             sec = pkg.get(section)
             if not isinstance(sec, dict):
                 continue
-            for dep, spec in list(sec.items())[:MAX_DEPS_PER_FILE]:
+            for dep, spec in list(sec.items())[:MAX_DEPS_PER_FILE + 1]:
                 dloc = loc_of('"' + str(dep) + '"')
                 real = str(dep)
                 if isinstance(spec, str) and spec.startswith("npm:"):
