@@ -72,7 +72,7 @@ class Report:
         for f in self.findings:
             if _ORDER[f.severity] > _ORDER[worst]:
                 worst = f.severity
-        if worst == PASS and not self.executed and not self.static_ran:
+        if worst == PASS and not self.executed:
             return NOT_TESTED
         return worst
 
