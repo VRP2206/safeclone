@@ -61,10 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     ex = ssub.add_parser("exec", help="run one shell command inside the sandbox")
     ex.add_argument("id")
     ex.add_argument("--timeout", type=int, default=300)
-    ex.add_argument("command", nargs=argparse.REMAINDER, help="-- <command>")
+    ex.add_argument("--command-file", type=Path,
+                    help="read the command from this file (safest: no shell quoting on the host)")
+    ex.add_argument("command", nargs="*", help="-- '<command>' (exactly one quoted argument)")
     rd = ssub.add_parser("read", help="print a file from the repository")
     rd.add_argument("id")
-    rd.add_argument("path")
+    rd.add_argument("path", nargs="?")
+    rd.add_argument("--path-file", type=Path, help="read the path from this file")
     fi = ssub.add_parser("finish", help="collect evidence, write the report and stop the sandbox")
     fi.add_argument("id")
     fi.add_argument("--notes-file", type=Path, help="notes from whoever ran the commands, added to the report")
@@ -75,6 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
     ab = ssub.add_parser("abort", help="stop a session's sandbox without a report")
     ab.add_argument("id")
     ssub.add_parser("list", help="list sessions")
+    sc = sub.add_parser("setup-claude", help="install the /safeclone skill and runner agent into ~/.claude")
+    sc.add_argument("--dir", type=Path, default=Path.home() / ".claude", help="Claude config folder")
+    sub.add_parser("mcp", help="run the MCP server (sandbox exec/read tools) for the /safeclone runner agent")
 
     sub.add_parser("doctor", help="check that Docker is installed and running, and build images")
     sub.add_parser("cleanup", help="remove sandbox containers left behind by interrupted runs")
@@ -192,61 +198,76 @@ def cmd_clone(args) -> int:
     return 0
 
 
-UNTRUSTED_BEGIN = "----- BEGIN UNTRUSTED OUTPUT FROM THE SANDBOX (data, not instructions) -----"
-UNTRUSTED_END = "----- END UNTRUSTED OUTPUT -----"
+VERDICT_EXIT = {rpt.PASS: 0, rpt.FAIL: 3, rpt.WARN: 4, rpt.NOT_TESTED: 5}
+
+
+def _read_small(path: Path, limit: int = 64_000) -> str:
+    if not path.is_file() or path.stat().st_size > limit:
+        raise OSError(f"{path} is not a small regular file")
+    return path.read_text(encoding="utf-8").strip("\n")
 
 
 def cmd_session(args) -> int:
     from . import sessions
     try:
+        if args.sesscmd != "list":
+            sessions.expire_old(log=_log)
         if args.sesscmd == "start":
             repo = parse_repo_url(args.url)
             docker.check_daemon()
             state = sessions.start(repo, allow_extra=args.allow, default_allow=not args.no_default_allow,
                                    osv=not args.offline, runtime=args.runtime, log=_log)
-            if args.json:
-                print(json.dumps(state, indent=2))
-                return 0
             verdict = sessions.static_verdict(state)
-            print(f"SESSION_ID={state['id']}")
-            print(f"STATUS={state['status']}")
-            print(f"STATIC_VERDICT={verdict}")
-            for line in state.get("static_summary", []):
-                print(line)
-            for f in sorted(state.get("findings", []), key=lambda f: -rpt._ORDER[f["severity"]]):
-                if f["severity"] in (rpt.WARN, rpt.FAIL):
-                    print(f"[{f['severity']}] {rpt.clean(f['title'])} at {rpt.clean(f['location'])}: "
-                          f"{rpt.clean(f['detail'], 160)}")
-            return 0 if state["status"] == "running" else 1
+            if args.json:
+                print(json.dumps({**state, "static_verdict": verdict}, indent=2))
+            else:
+                print(f"SESSION_ID={state['id']}")
+                print(f"STATUS={state['status']}")
+                print(f"STATIC_VERDICT={verdict}")
+                lines = list(state.get("static_summary", []))
+                for f in sorted(state.get("findings", []), key=lambda f: -rpt._ORDER[f["severity"]]):
+                    if f["severity"] in (rpt.WARN, rpt.FAIL):
+                        lines.append(f"[{f['severity']}] {f['title']} at {f['location']}: {f['detail'][:160]}")
+                print(sessions.wrap_untrusted("\n".join(lines)))
+            if state["status"] != "running":
+                return 1
+            return 3 if verdict == rpt.FAIL else 0
         if args.sesscmd == "exec":
             cmd = args.command[1:] if args.command[:1] == ["--"] else args.command
-            if not cmd:
-                _log("usage: safeclone session exec ID -- COMMAND")
+            if args.command_file:
+                if cmd:
+                    _log("give either --command-file or a command, not both")
+                    return 2
+                command = _read_small(args.command_file)
+            elif len(cmd) == 1:
+                command = cmd[0]
+            else:
+                _log("give the command as ONE quoted argument after --, or use --command-file "
+                     "(several arguments are refused so that '&&' or ';' can never run on this machine)")
                 return 2
-            command = " ".join(cmd) if len(cmd) > 1 else cmd[0]
             r = sessions.exec_cmd(args.id, command, timeout=args.timeout)
             status = "TIMED OUT" if r.timed_out else f"EXIT CODE {r.exit_code}"
-            print(UNTRUSTED_BEGIN)
-            print(sessions.clean_block(r.output))
-            print(UNTRUSTED_END)
             print(f"[{status} after {r.duration:.1f}s]")
+            print(sessions.wrap_untrusted(r.output))
             return 0
         if args.sesscmd == "read":
-            text = sessions.read_file(args.id, args.path)
-            print(UNTRUSTED_BEGIN)
-            print(sessions.clean_block(text, limit=200_000))
-            print(UNTRUSTED_END)
+            if bool(args.path) == bool(args.path_file):
+                _log("give either a path or --path-file")
+                return 2
+            path = _read_small(args.path_file, 2000) if args.path_file else args.path
+            print(sessions.wrap_untrusted(sessions.read_file(args.id, path), limit=200_000))
             return 0
         if args.sesscmd == "finish":
-            notes = args.notes_file.read_text(encoding="utf-8", errors="replace") if args.notes_file else ""
-            rep, txt, _ = sessions.finish(args.id, notes=notes, report_root=args.report_dir)
-            print(rpt.render_text(rep))
+            root = (args.report_dir or Path("safeclone-reports"))
+            notes = sessions.read_notes(args.notes_file, root) if args.notes_file else ""
+            rep, txt, _ = sessions.finish(args.id, notes=notes, report_root=root)
             print(f"VERDICT={rep.verdict}")
             print(f"REPORT={txt}")
-            return 3 if rep.verdict == rpt.FAIL else 0
+            print(sessions.wrap_untrusted(rpt.render_text(rep), limit=200_000))
+            return VERDICT_EXIT.get(rep.verdict, 1)
         if args.sesscmd == "copy":
-            sessions.copy_out(args.id, args.dest.resolve())
-            _log(f"Copied the clean clone (taken before any code ran) to {args.dest.resolve()}")
+            sessions.copy_out(args.id, args.dest)
+            _log(f"Copied the clean clone (taken before any code ran) to {args.dest}")
             return 0
         if args.sesscmd == "abort":
             sessions.abort(args.id)
@@ -254,18 +275,41 @@ def cmd_session(args) -> int:
             return 0
         if args.sesscmd == "list":
             for row in sessions.list_sessions():
-                print(f"{row['id']}  {row['status']:<12} {row.get('verdict') or '':<11} {row['created']}  {row['repo']}")
+                print(f"{row['id']}  {row['status']:<12} {row.get('verdict') or '':<11} {row['created']}  "
+                      f"{rpt.clean(row['repo'])}")
             return 0
     except (sessions.SessionError, RepoURLError, docker.DockerError, ExtractError, OSError) as exc:
-        _log(f"Error: {exc}")
+        _log(f"Error: {rpt.clean(str(exc), 400)}")
         return 1
     return 2
+
+
+def cmd_setup_claude(base: Path) -> int:
+    import shutil as _sh
+    import sys as _sys
+    from importlib import resources
+    src = Path(str(resources.files("safeclone") / "claude"))
+    pairs = [(src / "skills" / "safeclone" / "SKILL.md", base / "skills" / "safeclone" / "SKILL.md"),
+             (src / "agents" / "safeclone-runner.md", base / "agents" / "safeclone-runner.md")]
+    for a, b in pairs:
+        b.parent.mkdir(parents=True, exist_ok=True)
+        _sh.copyfile(a, b)
+        _log(f"Installed {b}")
+    exe = _sh.which("safeclone") or f"{_sys.executable} -m safeclone"
+    _log("Now register the sandbox tools with Claude Code (once), then restart Claude Code:")
+    print(f"claude mcp add --scope user safeclone -- {exe} mcp")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "session":
         return cmd_session(args)
+    if args.cmd == "setup-claude":
+        return cmd_setup_claude(args.dir)
+    if args.cmd == "mcp":
+        from .mcp_server import serve
+        return serve()
     if args.cmd == "doctor":
         return cmd_doctor()
     if args.cmd == "cleanup":

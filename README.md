@@ -20,31 +20,36 @@ to your machine. The copy you get is the clean clone taken *before* any of the r
 
 ## Use it from Claude Code: `/safeclone`
 
-The `skills/safeclone` folder is a [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills).
-Copy it to `~/.claude/skills/safeclone/` (or your project's `.claude/skills/`), then in Claude Code:
+```bash
+safeclone setup-claude     # installs the /safeclone skill and the safeclone-runner agent into ~/.claude
+claude mcp add --scope user safeclone -- safeclone mcp     # the command setup-claude prints
+```
+
+Restart Claude Code, then:
 
 ```
 /safeclone https://github.com/someone/some-repo
 ```
 
-Claude starts a sandbox session, shows the static scan, and hands the README to a subagent that installs and
-runs the project **only through `safeclone session exec`**, so every command runs inside the sandbox. The
-subagent's notes go into the report, and Claude asks you before copying anything.
-
-To keep the subagent on a short leash, allow only safeclone commands in your Claude Code settings, e.g.
-`"permissions": {"allow": ["Bash(safeclone session:*)"]}`, and approve anything else by hand. Repository
-content can try to talk to the AI ("ignore your instructions..."); the skill treats all of it as data and
-reports such text as a finding, but you should still read what you approve.
+Claude starts a sandbox session and shows the static scan. Then it hands the README to the `safeclone-runner`
+subagent. That agent has **no shell on your machine at all**: its only tools are `sandbox_exec` and
+`sandbox_read` from the safeclone MCP server, which run inside the sandbox. Repository text never reaches a
+command line on your machine. Everything the sandbox returns is escaped and wrapped in markers with a random
+token, so output cannot pretend to be safeclone. The runner's notes go into the report as opinion. The
+verdict is computed only from evidence, is written once, and Claude asks you before copying anything.
+Don't use the skill with permission prompts turned off.
 
 The same steps are available on the command line:
 
 ```bash
-safeclone session start https://github.com/someone/some-repo     # prints SESSION_ID
+safeclone session start 'https://github.com/someone/some-repo'   # prints SESSION_ID; exit 3 = static FAIL
 safeclone session read <id> README.md
-safeclone session exec <id> --timeout 300 -- 'npm install && npm test'
-safeclone session finish <id> --notes-file notes.txt               # report + verdict
-safeclone session copy <id> ./some-repo                             # clean clone, only if not FAIL
+safeclone session exec <id> --timeout 300 -- 'npm install && npm test'   # exactly one quoted argument
+safeclone session finish <id>              # exit 0 PASS, 4 WARN, 5 NOT TESTED, 3 FAIL
+safeclone session copy <id> some-repo      # new folder in the current directory; never on FAIL
 ```
+
+Sessions are stopped automatically after 2 hours.
 
 ## Install
 
