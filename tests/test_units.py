@@ -193,8 +193,10 @@ def test_symlink_declared_after_entry_below_it(tmp_path):
 
 def test_overflow_and_truncation_fail():
     from safeclone import netlog, report as rpt
-    net = netlog.summarize('{"kind":"proxy_overflow"}', '{"kind":"sniffer_overflow"}', set())
+    net = netlog.summarize('{"kind":"proxy_start"}\n{"kind":"proxy_overflow"}',
+                           '{"kind":"sniffer_start"}\n{"kind":"sniffer_overflow"}', set())
     assert net.overflow == ["packet logger", "proxy"]
+    assert len(netlog.summarize("", "", set()).overflow) == 2  # missing start lines
     rep = rpt.Report(repo_url="u", session_id="t", clone_ok=True, network=net)
     rpt.analyse(rep, "github.com", truncated_evidence=["file change list"], unsafe_test_upstream=True)
     assert rep.verdict == rpt.FAIL

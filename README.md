@@ -10,7 +10,7 @@ safeclone clones the repository inside a throwaway Docker container, records wha
 and on disk, writes a report with a **PASS / WARN / FAIL** verdict, and only then offers to copy the repository
 to your machine. The copy you get is the clean clone taken *before* any of the repository's code ran.
 
-> Status: early development (v0.1 in progress). Static scanning and the AI agent that follows the README are coming next.
+> Status: early development (v0.1 in progress). The AI agent that follows the README is coming next.
 
 ## Requirements
 
@@ -38,6 +38,24 @@ safeclone git clone https://github.com/someone/some-repo --no-copy
 ```
 
 Reports are written to `./safeclone-reports/<repo>-<timestamp>/` (`report.txt`, `report.json` and raw logs).
+
+## Static scan
+
+Before anything runs, safeclone reads the clone (without extracting or executing it) and reports, with
+`file:line` for each finding:
+
+- **Things that run automatically**: npm `preinstall`/`postinstall`/`prepare` scripts, `setup.py` install
+  overrides, in-repo Python build backends, VS Code tasks that run on folder open, workspace settings that point
+  tools at repo files, dev container commands, `.envrc` (direnv), git filter drivers, submodules.
+- **Known-bad patterns**: reverse shells, encoded payloads that get executed, download-and-run, PowerShell
+  encoded commands, browser/keychain/wallet/Discord credential theft, chat-webhook exfiltration, persistence
+  (cron, launch agents, Run keys, shell profiles), crypto miners, antivirus tampering, sandbox detection.
+- **Obfuscation**: very long lines, packed `_0x…` JavaScript, large encoded blobs, hidden bidirectional Unicode
+  (Trojan Source), zero-width characters, committed executables.
+- **Dependencies**: custom package indexes, dependencies from URLs or git, and packages listed as malicious in
+  the [OSV](https://osv.dev) database. Only package names are sent to OSV; use `--offline` to skip it.
+
+Matches inside documentation are reported as WARN rather than FAIL.
 
 ## How the sandbox works
 

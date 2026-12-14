@@ -88,6 +88,8 @@ def handle_l4(proto: int, src: str, dst: str, l4: bytes):
         emit_once(("udp", dst, dport), kind="conn", proto="udp", src=src, dst=dst, port=dport)
     elif proto in (1, 58):  # ICMP / ICMPv6
         emit_once(("icmp", dst), kind="conn", proto="icmp", src=src, dst=dst, port=0)
+    elif proto != 6:
+        emit_once((f"ip{proto}", dst), kind="conn", proto=f"ip-proto-{proto}", src=src, dst=dst, port=0)
 
 
 def handle_frame(frame: bytes):
@@ -123,7 +125,7 @@ _BPF = [
     (0x30, 0, 0, 23),          # ldb [23]            IP protocol
     (0x15, 6, 0, 17),          # UDP  -> accept
     (0x15, 5, 0, 1),           # ICMP -> accept
-    (0x15, 0, 5, 6),           # TCP ? next : drop
+    (0x15, 0, 4, 6),           # TCP ? next : accept (other protocols, e.g. SCTP, are logged too)
     (0xB1, 0, 0, 14),          # ldxb 4*([14]&0xf)   IP header length
     (0x50, 0, 0, 27),          # ldb [x+27]          TCP flags
     (0x54, 0, 0, 0x12),        # and #(SYN|ACK)

@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__, docker, netlog, report as rpt, sandbox
+from . import __version__, docker, netlog, report as rpt, sandbox, scanner
 from .quarantine import ExtractError, safe_extract
 from .urls import RepoURLError, parse_repo_url
 
@@ -43,6 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--report-dir", type=Path, help="where to write the report (default ./safeclone-reports)")
     c.add_argument("--yes", action="store_true", help="copy the repository out without asking, unless the verdict is FAIL")
     c.add_argument("--no-copy", action="store_true", help="never copy the repository out, only produce the report")
+    c.add_argument("--offline", action="store_true",
+                   help="skip the online check of dependency names against the OSV malicious-package database")
+    c.add_argument("--no-static", action="store_true", help="skip the static scan")
 
     sub.add_parser("doctor", help="check that Docker is installed and running, and build images")
     sub.add_parser("cleanup", help="remove sandbox containers left behind by interrupted runs")
@@ -99,6 +102,12 @@ def cmd_clone(args) -> int:
             rep.clone_ok = res.exit_code == 0
             if rep.clone_ok:
                 session.snapshot(tar_path)  # pristine copy, before anything runs
+                if not args.no_static:
+                    _log("Scanning the code (static scan)...")
+                    scan = scanner.scan_tar(tar_path, osv=not args.offline)
+                    rep.findings.extend(scan.findings)
+                    rep.static_summary = scanner.summary_lines(scan)
+                    rep.static_ran = True
 
                 allow = ([] if args.no_default_allow else list(sandbox.DEFAULT_RUN_ALLOW)) + args.allow
                 session.set_policy("run", allow)

@@ -63,6 +63,8 @@ class Report:
     network: NetworkSummary = field(default_factory=NetworkSummary)
     file_changes: list[tuple[str, str]] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    static_summary: list[str] = field(default_factory=list)
+    static_ran: bool = False
 
     @property
     def verdict(self) -> str:
@@ -70,7 +72,7 @@ class Report:
         for f in self.findings:
             if _ORDER[f.severity] > _ORDER[worst]:
                 worst = f.severity
-        if worst == PASS and not self.executed:
+        if worst == PASS and not self.executed and not self.static_ran:
             return NOT_TESTED
         return worst
 
@@ -168,6 +170,7 @@ def write(report: Report, out_dir: Path, raw_logs: dict[str, str]) -> Path:
             "direct_attempts": report.network.direct_attempts,
         },
         "file_changes": [{"kind": k, "path": p} for k, p in report.file_changes],
+        "static_summary": report.static_summary,
     }
     (out_dir / "report.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     (out_dir / "report.txt").write_text(render_text(report), encoding="utf-8")
@@ -189,9 +192,17 @@ def render_text(report: Report) -> str:
     L.append("-" * 60)
     for f in order:
         L.append(f"[{f.severity}] {clean(f.title)}")
+        if f.location:
+            L.append(f"       at {clean(f.location)}")
         if f.detail:
             L.append(f"       {clean(f.detail)}")
     L.append("")
+
+    if report.static_summary:
+        L.append("Static scan")
+        L.append("-" * 60)
+        L.extend(report.static_summary)
+        L.append("")
 
     L.append("Commands run in the sandbox")
     L.append("-" * 60)

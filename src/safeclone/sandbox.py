@@ -267,6 +267,9 @@ class Session:
         return self._logs(self.proxy)
 
     def tap_log(self) -> str:
+        running = docker.out(["inspect", "-f", "{{.State.Running}}", self.tap], check=False)
+        if running != "true":
+            self.truncated_evidence.append("packet logger (it stopped before the run ended)")
         return self._logs(self.tap)
 
     def check_dns_leak(self) -> bool:

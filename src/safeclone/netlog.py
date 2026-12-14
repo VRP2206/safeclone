@@ -77,6 +77,11 @@ def summarize(proxy_log: str, packet_log: str, proxy_ips: set[str]) -> NetworkSu
         overflow.append("packet logger")
     if any(ev.get("kind") == "proxy_overflow" for ev in _json_lines(proxy_log)):
         overflow.append("proxy")
+    # A log that lost its first line was rotated or tampered with: evidence is missing.
+    if not any(ev.get("kind") == "proxy_start" for ev in _json_lines(proxy_log)):
+        overflow.append("proxy (start of log missing)")
+    if not any(ev.get("kind") == "sniffer_start" for ev in _json_lines(packet_log)):
+        overflow.append("packet logger (start of log missing)")
     dns = [d for d in dns if d not in _INFRA_NAMES and not d.startswith("safeclone-proxy.")]
     return NetworkSummary(proxy_requests=parse_proxy_log(proxy_log), dns_queries=dns, direct_attempts=direct,
                           overflow=overflow)

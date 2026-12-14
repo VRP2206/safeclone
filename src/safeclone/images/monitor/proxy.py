@@ -151,6 +151,18 @@ async def resolve_checked(host: str, port: int):
 
 
 async def handle(reader, writer):
+    """Wrapper: never let a client error reach asyncio's default handler,
+    which would print a traceback into the (size-capped) log."""
+    try:
+        await _handle(reader, writer)
+    except Exception:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def _handle(reader, writer):
     peer = writer.get_extra_info("peername")
     client = peer[0] if peer else None
     try:
@@ -228,6 +240,7 @@ async def handle(reader, writer):
 
 
 async def main():
+    asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: None)
     server = await asyncio.start_server(handle, "0.0.0.0", LISTEN_PORT)
     log(kind="proxy_start", port=LISTEN_PORT, unsafe_test_upstream=UNSAFE_TEST_UPSTREAM)
     async with server:
