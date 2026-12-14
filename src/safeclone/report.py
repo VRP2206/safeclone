@@ -65,6 +65,7 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     static_summary: list[str] = field(default_factory=list)
     static_ran: bool = False
+    runner_notes: str = ""
 
     @property
     def verdict(self) -> str:
@@ -171,6 +172,7 @@ def write(report: Report, out_dir: Path, raw_logs: dict[str, str]) -> Path:
         },
         "file_changes": [{"kind": k, "path": p} for k, p in report.file_changes],
         "static_summary": report.static_summary,
+        "runner_notes": report.runner_notes,
     }
     (out_dir / "report.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     (out_dir / "report.txt").write_text(render_text(report), encoding="utf-8")
@@ -226,6 +228,13 @@ def render_text(report: Report) -> str:
     for d in net.direct_attempts:
         L.append(f"  {clean(d['proto'], 10)} {clean(d['dst'])}:{clean(d['port'], 10)}")
     L.append("")
+
+    if report.runner_notes:
+        L.append("Notes from the AI runner (written while reading untrusted repository content)")
+        L.append("-" * 60)
+        for line in report.runner_notes.split("\n")[:300]:
+            L.append("  " + clean(line, 500))
+        L.append("")
 
     L.append("Files changed outside the repository")
     L.append("-" * 60)

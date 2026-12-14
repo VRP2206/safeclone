@@ -302,8 +302,12 @@ def _scan_member(res: ScanResult, tf: tarfile.TarFile, m: tarfile.TarInfo, rel: 
         return
     ext = _ext(rel)
     text, had_nul = _decode(head)
-    if text is None and (ext in BINARY_EXT or head.startswith(BINARY_MAGIC)):
+    if text is None and ext in BINARY_EXT:
         return  # an image/font/archive that really is one
+    if text is None and head.startswith(BINARY_MAGIC) and ext not in SCRIPT_EXT:
+        # Looks like a binary format under an unusual name; say so, so the skip is visible.
+        res.add(INFO, "Binary file with an unusual extension was not scanned", "", rel)
+        return
     if text is None:
         # Mostly non-printable but not a known binary type: a script can hide
         # behind a comment full of control bytes, so scan it anyway.
