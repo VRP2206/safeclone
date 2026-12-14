@@ -325,7 +325,6 @@ def test_session_records_command_before_running(fake_internet, tmp_path, monkeyp
         p.wait()
         st = sessions.load(sid)
         assert [e["command"] for e in st["executed"]] == ["sleep 30"]
-        (session_lock := sessions.session_dir(sid) / "lock").unlink(missing_ok=True)
         rep, _, _ = sessions.finish(sid, report_root=tmp_path / "r")
         assert rep.verdict != "NOT TESTED"
     finally:

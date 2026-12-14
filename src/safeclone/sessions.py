@@ -52,6 +52,38 @@ def session_dir(sid: str) -> Path:
     return home() / "sessions" / sid
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)  # signal 0 only checks; never use this on Windows
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_is_stale(path: Path) -> bool:
+    try:
+        pid = int(path.read_text().strip() or "0")
+    except (OSError, ValueError):
+        pid = 0
+    if pid and not _pid_alive(pid):
+        return True
+    return time.time() - path.stat().st_mtime > 2400
+
+
 @contextmanager
 def _lock(sid: str, wait: float = 10.0):
     """Exclusive per-session lock (a lock file created with O_EXCL; works on Windows too)."""
@@ -63,7 +95,7 @@ def _lock(sid: str, wait: float = 10.0):
             break
         except FileExistsError:
             try:
-                if time.time() - path.stat().st_mtime > 2400:  # stale lock from a killed process
+                if _lock_is_stale(path):  # left behind by a killed process
                     path.unlink()
                     continue
             except FileNotFoundError:

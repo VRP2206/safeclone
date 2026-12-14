@@ -295,9 +295,15 @@ def cmd_setup_claude(base: Path) -> int:
         b.parent.mkdir(parents=True, exist_ok=True)
         _sh.copyfile(a, b)
         _log(f"Installed {b}")
-    exe = _sh.which("safeclone") or f"{_sys.executable} -m safeclone"
+    import subprocess as _sp
+    exe = _sh.which("safeclone")
+    argv = [exe, "mcp"] if exe else [_sys.executable, "-m", "safeclone", "mcp"]
     _log("Now register the sandbox tools with Claude Code (once), then restart Claude Code:")
-    print(f"claude mcp add --scope user safeclone -- {exe} mcp")
+    if _sys.platform == "win32":
+        print("claude mcp add --scope user safeclone -- " + _sp.list2cmdline(argv))
+    else:
+        import shlex as _shlex
+        print("claude mcp add --scope user safeclone -- " + " ".join(_shlex.quote(a) for a in argv))
     return 0
 
 
