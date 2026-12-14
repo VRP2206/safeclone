@@ -55,6 +55,19 @@ BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tif", 
               ".ai", ".psd", ".fig", ".sketch", ".xcf", ".whl", ".egg", ".nupkg", ".apk", ".ipa", ".dmg", ".iso",
               ".msi", ".deb", ".rpm", ".icns", ".heic", ".avif", ".flac", ".m4a", ".aac", ".mkv", ".docx", ".xlsx",
               ".pptx", ".odt", ".blend", ".glb", ".fbx", ".h5", ".ckpt", ".safetensors"}
+# Binary formats that carry code: pickles run code when loaded, packages and
+# archives install or run it.
+RISKY_BLOB_EXT = {
+    ".pkl": (WARN, "pickle file (runs code when loaded)"),
+    ".pickle": (WARN, "pickle file (runs code when loaded)"),
+    ".joblib": (WARN, "joblib/pickle file (runs code when loaded)"),
+    ".pt": (INFO, "PyTorch file (may contain a pickle)"),
+    ".ckpt": (INFO, "model checkpoint (may contain a pickle)"),
+    ".whl": (INFO, "Python wheel"),
+    ".egg": (INFO, "Python egg"),
+    ".jar": (INFO, "Java archive"),
+    ".nupkg": (INFO, "NuGet package"),
+}
 BINARY_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"PK\x03\x04", b"%PDF", b"\x1f\x8b", b"wOFF", b"wOF2",
                 b"\x00asm", b"BZh", b"\xfd7zXZ", b"7z\xbc\xaf", b"Rar!", b"RIFF", b"ID3", b"OggS", b"\x00\x00\x01\x00")
 SCRIPT_EXT = {".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat",
@@ -290,6 +303,14 @@ def scan_tar(tar_path: Path, top: str = "repo", osv: bool = True, deadline: floa
     return res
 
 
+def _toml_loads(text: str) -> dict:
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        import tomli as tomllib
+    return tomllib.loads(text)
+
+
 def _scan_member(res: ScanResult, tf: tarfile.TarFile, m: tarfile.TarInfo, rel: str, t_end: float) -> None:
     fh = tf.extractfile(m)
     if fh is None:
@@ -305,9 +326,14 @@ def _scan_member(res: ScanResult, tf: tarfile.TarFile, m: tarfile.TarInfo, rel: 
     if _check_executable(res, rel, head):
         return
     ext = _ext(rel)
-    if ext in BINARY_EXT and head.startswith(BINARY_MAGIC):
-        return  # e.g. a .png that starts like a PNG: not something an interpreter will run
+    if ext in RISKY_BLOB_EXT:
+        sev, why = RISKY_BLOB_EXT[ext]
+        res.add(sev, f"Committed {why}", "Cannot be reviewed as text; check where it came from.", rel)
     text, had_nul = _decode(head)
+    if ext in BINARY_EXT and head.startswith(BINARY_MAGIC) and (text is None or had_nul):
+        # e.g. a real .png: binary header and binary body. A "binary" file
+        # that decodes cleanly as text is still scanned (polyglot trick).
+        return
     if text is None and ext in BINARY_EXT:
         return  # an image/font/archive that really is one
     if text is None and head.startswith(BINARY_MAGIC) and ext not in SCRIPT_EXT:
@@ -562,8 +588,7 @@ def _scan_special_file(res: ScanResult, rel: str, text: str, lines: _Lines) -> N
         if "backend-path" in text:
             res.add(WARN, "Custom in-repository build backend runs on pip install", "", loc_of("backend-path"))
         try:
-            import tomllib
-            data = tomllib.loads(text)
+            data = _toml_loads(text)
         except Exception:
             return
         specs = []
@@ -603,8 +628,7 @@ def _scan_special_file(res: ScanResult, rel: str, text: str, lines: _Lines) -> N
 
     elif name == "pipfile":
         try:
-            import tomllib
-            data = tomllib.loads(text)
+            data = _toml_loads(text)
             for sec in ("packages", "dev-packages"):
                 for dep in list((data.get(sec) or {}).keys())[:MAX_DEPS_PER_FILE]:
                     _add_dep(res, "PyPI", dep, loc_of(dep), deps)

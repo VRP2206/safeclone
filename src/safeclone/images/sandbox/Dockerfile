@@ -17,9 +17,10 @@ RUN useradd -m -u 10001 -s /bin/bash runner \
  && git config --system advice.detachedHead false
 # The sandbox is thrown away after each run, so let pip install straight into
 # it (PEP 668 would otherwise refuse `pip install` outside a venv). As a
-# non-root user pip falls back to ~/.local, so put its bin on PATH.
+# non-root user pip falls back to ~/.local, so add its bin to PATH (last, so
+# repository code cannot shadow the tools safeclone itself calls).
 ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
-    PATH=/home/runner/.local/bin:$PATH
+    PATH=$PATH:/home/runner/.local/bin
 USER runner
 WORKDIR /work
 CMD ["sleep", "infinity"]

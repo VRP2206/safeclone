@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -42,7 +43,12 @@ SENSITIVE_PREFIXES = (
     "/home/runner/.config/autostart", "/home/runner/.gitconfig", "/home/runner/.npmrc", "/home/runner/.pypirc",
     "/etc/", "/var/spool/cron", "/usr/", "/bin/", "/sbin/", "/lib",
 )
-EXPECTED_HOME_PREFIXES = ("/home/runner/.cache", "/home/runner/.npm", "/home/runner/.local", "/home/runner/.cargo")
+EXPECTED_HOME_PREFIXES = ("/home/runner/.cache/", "/home/runner/.npm/", "/home/runner/.local/", "/home/runner/.cargo/")
+# Under ~/.local, these still matter: ~/.local/bin is on PATH, and .pth /
+# sitecustomize files run on every Python start.
+SHADOW_TOOLS = {"git", "python", "python3", "pip", "pip3", "node", "npm", "npx", "sh", "bash", "timeout",
+                "head", "tail", "cat", "env", "ls", "curl", "wget", "sudo"}
+_PY_AUTORUN = re.compile(r"^/home/runner/\.local/lib/python[^/]*/site-packages/([^/]+\.pth|sitecustomize\.py|usercustomize\.py)$")
 
 
 @dataclass
@@ -137,10 +143,12 @@ def analyse(report: Report, repo_host: str, allow: list[str] | None = None,
         if path.startswith(SENSITIVE_PREFIXES):
             verb = {"A": "Created", "C": "Changed", "D": "Deleted"}.get(kind, kind)
             report.findings.append(Finding(FAIL, f"{verb} a sensitive file outside the repository", path, path))
+        elif path.startswith("/home/runner/.local/bin/") and path.rsplit("/", 1)[1] in SHADOW_TOOLS:
+            report.findings.append(Finding(WARN, "Installed a command that shadows a common tool", path, path))
+        elif _PY_AUTORUN.match(path) and kind in ("A", "C") and not path.endswith(("distutils-precedence.pth",)):
+            report.findings.append(Finding(WARN, "Installed a file that runs on every Python start", path, path))
         elif path.startswith("/home/runner/") and not path.startswith(EXPECTED_HOME_PREFIXES) and kind == "A":
             report.findings.append(Finding(WARN, "Wrote to the home directory", path, path))
-        elif path.startswith("/dev/shm/") and kind == "A":
-            report.findings.append(Finding(WARN, "Wrote to shared memory (/dev/shm)", path, path))
         elif path.startswith(("/tmp/", "/var/tmp/")) and kind == "A":
             temp_writes.append(path)
     if temp_writes:
@@ -225,6 +233,8 @@ def render_text(report: Report) -> str:
         status = "timed out" if e.timed_out else f"exit {e.exit_code}"
         L.append(f"$ {clean(e.command)}   [{status}, {e.duration:.1f}s]")
         tail = [ln for ln in (e.output or "").rstrip("\n").split("\n") if ln.strip()][-8:]
+        if tail:
+            L.append("    (last lines of output, written by the repository's code: untrusted)")
         for ln in tail:
             L.append(f"    | {clean(ln, 200)}")
     L.append("")

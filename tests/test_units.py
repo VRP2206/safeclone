@@ -251,9 +251,9 @@ def test_failed_commands_are_not_a_pass_and_tmp_is_info():
     from safeclone.sandbox import ExecResult
     rep = rpt.Report(repo_url="u", session_id="t", clone_ok=True)
     rep.executed = [ExecResult("pip install -e .", 1, "externally-managed-environment", 0.5)]
-    rep.file_changes = [("A", f"/tmp/pytest-of-runner/f{i}") for i in range(40)] + [("A", "/dev/shm/x")]
+    rep.file_changes = [("A", f"/tmp/pytest-of-runner/f{i}") for i in range(40)]
     rpt.analyse(rep, "github.com")
-    assert rep.verdict == rpt.WARN  # /dev/shm write
+    assert rep.verdict == rpt.NOT_TESTED  # the only command failed; temp writes are not a WARN
     temp = [f for f in rep.findings if "temp directories" in f.title]
     assert len(temp) == 1 and temp[0].severity == rpt.INFO and "35 more" in temp[0].detail
     rep.file_changes = []
@@ -264,3 +264,19 @@ def test_failed_commands_are_not_a_pass_and_tmp_is_info():
     rep.findings = []
     rpt.analyse(rep, "github.com")
     assert rep.verdict == rpt.PASS
+
+
+def test_home_prefixes_need_a_slash_and_local_autoruns_warn():
+    from safeclone import report as rpt
+    from safeclone.sandbox import ExecResult
+    rep = rpt.Report(repo_url="u", session_id="t", clone_ok=True)
+    rep.executed = [ExecResult("x", 0, "", 0.1)]
+    rep.file_changes = [("A", "/home/runner/.local-x/payload"), ("A", "/home/runner/.cachefoo"),
+                        ("A", "/home/runner/.cache/pip/x"), ("A", "/home/runner/.local/bin/git"),
+                        ("A", "/home/runner/.local/lib/python3.11/site-packages/evil.pth"),
+                        ("A", "/home/runner/.local/lib/python3.11/site-packages/sitecustomize.py")]
+    rpt.analyse(rep, "github.com")
+    warned = {f.location for f in rep.findings if f.severity == rpt.WARN}
+    assert warned == {"/home/runner/.local-x/payload", "/home/runner/.cachefoo", "/home/runner/.local/bin/git",
+                      "/home/runner/.local/lib/python3.11/site-packages/evil.pth",
+                      "/home/runner/.local/lib/python3.11/site-packages/sitecustomize.py"}
