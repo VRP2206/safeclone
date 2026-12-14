@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "safeclone"
+dynamic = ["version"]
+description = "Clone and test untrusted git repositories in an isolated sandbox before they touch your machine."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "VRP2206" }]
+keywords = ["security", "git", "sandbox", "malware", "supply-chain"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Security",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+safeclone = "safeclone.cli:main"
+
+[tool.hatch.version]
+path = "src/safeclone/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/safeclone"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["docker: needs a running Docker daemon"]
