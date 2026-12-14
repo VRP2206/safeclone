@@ -35,7 +35,8 @@ The repository URL is: $ARGUMENTS
    spaces, quotes, `$`, backticks, `;`, `&` or `|`, or no URL was given, ask the user for a plain URL and stop.
 2. Run `safeclone --version`. If it is missing, tell the user to install and set up, then stop:
    ```
-   pipx install git+https://github.com/VRP2206/safeclone
+   pipx install safeclone        # or: pipx install git+https://github.com/VRP2206/safeclone
+   pipx ensurepath               # puts the safeclone command on PATH
    safeclone setup-claude        # installs this skill, the runner agent, and prints the MCP command
    safeclone doctor              # needs Docker Desktop running; builds the sandbox images once
    ```

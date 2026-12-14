@@ -12,6 +12,9 @@ license = "MIT"
 authors = [{ name = "VRP2206" }]
 keywords = ["security", "git", "sandbox", "malware", "supply-chain"]
 classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",
   "Operating System :: MacOS",
   "Operating System :: Microsoft :: Windows",
@@ -19,6 +22,11 @@ classifiers = [
   "Topic :: Security",
 ]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/VRP2206/safeclone"
+Issues = "https://github.com/VRP2206/safeclone/issues"
+Changelog = "https://github.com/VRP2206/safeclone/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
@@ -31,6 +39,9 @@ path = "src/safeclone/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/safeclone"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/safeclone", "tests", "README.md", "LICENSE", "CHANGELOG.md", "SECURITY.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

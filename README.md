@@ -18,6 +18,17 @@ to your machine. The copy you get is the clean clone taken *before* any of the r
 - Python 3.10+
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows or macOS) or Docker Engine (Linux), running
 
+## Install
+
+```bash
+pipx install safeclone      # or: pipx install git+https://github.com/VRP2206/safeclone
+pipx ensurepath             # once, so the safeclone command is on your PATH (needed by /safeclone)
+safeclone doctor            # checks Docker and builds the sandbox images (a few minutes the first time)
+```
+
+[pipx](https://pipx.pypa.io/) keeps safeclone in its own environment. `pip install safeclone` works too, as
+long as the `safeclone` command ends up on your PATH.
+
 ## Use it from Claude Code: `/safeclone`
 
 ```bash
@@ -51,14 +62,7 @@ safeclone session copy <id> some-repo      # new folder in the current directory
 
 Sessions are stopped automatically after 2 hours.
 
-## Install
-
-```bash
-pipx install safeclone      # once published
-safeclone doctor            # checks Docker and builds the sandbox images
-```
-
-## Usage
+## Usage (command line)
 
 ```bash
 # Clone, inspect, then ask before copying to ./some-repo
@@ -133,6 +137,10 @@ python -m venv .venv && .venv/bin/pip install -e '.[dev]'
 
 The Docker tests use a private network with a local git server instead of the internet
 (`SAFECLONE_PROXY_NETWORK` tells the proxy which network to use as "outside").
+
+## Reporting a security problem
+
+Please see [SECURITY.md](SECURITY.md). Do not open a public issue for a sandbox escape.
 
 ## License
 
