@@ -142,6 +142,11 @@ The Docker tests use a private network with a local git server instead of the in
 
 Please see [SECURITY.md](SECURITY.md). Do not open a public issue for a sandbox escape.
 
+## TO DO next
+- Add compatibility to other coding harness
+- upgrade the checking algorithm (some normal files are generating a warning when they should not)
+- Add more check (e.g a set how in isolation)
+
 ## License
 
 MIT
